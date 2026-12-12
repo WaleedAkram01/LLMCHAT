@@ -1,0 +1,8 @@
+{
+  "name": "chat-ai-workspace",
+  "private": true,
+  "description": "Starts the backend, the frontend and the admin panel together: npm run dev",
+  "scripts": {
+    "dev": "node dev.js"
+  }
+}

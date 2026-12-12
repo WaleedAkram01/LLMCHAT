@@ -1,0 +1,28 @@
+import express from "express";
+import subscriptionRoutes from "./subscriptionRoutes.js";
+import purchaseRoutes from "./purchaseRoutes.js";
+import aiRoutes from "./aiRoutes.js";
+import authhRoutes from "./authhRoutes.js";
+import userRoutes from "./userRoute.js";
+import referralRoutes from "./referralRoutes.js";
+import creditsRoutes from "./creditsRoutes.js";
+import adminAuthRoutes from "./adminAuthRoutes.js";
+import chatRoutes from "./chatRoutes.js";
+import conversationRoutes from "./conversationRoutes.js";
+import uploadRoutes from "./uploadRoutes.js";
+import guestRoutes from "./guestRoutes.js";
+const router = express.Router();
+
+router.use("/auth", authhRoutes);
+router.use("/users", userRoutes);
+router.use("/ai", aiRoutes);
+router.use("/subscriptions", subscriptionRoutes);
+router.use("/purchase", purchaseRoutes);
+router.use("/referral", referralRoutes);
+router.use("/credits", creditsRoutes);
+router.use("/admin", adminAuthRoutes);
+router.use("/conversation", conversationRoutes);
+router.use("/chats", chatRoutes);
+router.use("/upload", uploadRoutes);
+router.use("/guest", guestRoutes);
+export default router;

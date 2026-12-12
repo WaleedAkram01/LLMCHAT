@@ -1,0 +1,237 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id                     Int           @id @default(autoincrement())
+  name                   String
+  email                  String        @unique
+  password               String
+  // Tokens issued before this moment are refused (set when the password changes)
+  passwordChangedAt      DateTime?
+  emailVerified          Boolean       @default(false)
+  verificationCode       Int?
+  // The email code stops working after this, or after 5 wrong tries
+  verificationExpiresAt  DateTime?
+  verificationAttempts   Int           @default(0)
+  softDeleted            Boolean       @default(false)
+  isBanned               Boolean       @default(false)
+  referralCode           String?       @unique
+  referredByUserId       Int?
+  referralCount          Int           @default(0)
+  tokensEarned           Int           @default(0)
+  totalTokens            Float         @default(0.0)
+  stripeCustomerId       String?
+  googleId               String?       @unique
+  profilePicture         String?
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+  deletedAt              DateTime?
+  referralRewardsApplied Boolean       @default(false)
+  role                   Role          @default(user)
+  chats                  Chat[]
+  transactions           Transaction[]
+
+  referredBy    User?              @relation("UserReferrals", fields: [referredByUserId], references: [id])
+  referrals     User[]             @relation("UserReferrals")
+  subscriptions UserSubscription[]
+  Conversation  Conversation[]
+}
+
+model Subscription {
+  id                   Int                   @id @default(autoincrement())
+  name                 String
+  description          String
+  tokens               Int
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+  carryOverTokens      Boolean               @default(false)
+  durationDays         Int?
+  isTrialPlan          Boolean               @default(false)
+  isVisible            Boolean               @default(true)
+  planType             PlanType              @default(STANDARD)
+  priceMonthly         Float?
+  priceYearly          Float?
+  renewalType          RenewalType?
+  stripePriceIdMonthly String?
+  stripePriceIdYearly  String?
+  stripeProductId      String?
+  aiModels             SubscriptionAiModel[]
+  userSubscriptions    UserSubscription[]
+}
+
+model SubscriptionAiModel {
+  id             Int          @id @default(autoincrement())
+  subscriptionId Int
+  aiModelId      Int
+  aiModel        AiModel      @relation(fields: [aiModelId], references: [id], onDelete: Cascade)
+  subscription   Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  @@unique([subscriptionId, aiModelId])
+}
+
+model UserSubscription {
+  id                       Int           @id @default(autoincrement())
+  userId                   Int
+  subscriptionId           Int
+  active                   Boolean       @default(true)
+  stripeSubscriptionId     String?
+  stripeSubscriptionStatus String?
+  createdAt                DateTime      @default(now())
+  updatedAt                DateTime      @updatedAt
+  expiresAt                DateTime?
+  renewalType              RenewalType?
+  transactions             Transaction[]
+  currentPeriodEnd         DateTime?
+  subscription             Subscription  @relation(fields: [subscriptionId], references: [id])
+  user                     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, subscriptionId])
+}
+
+model Transaction {
+  id                 Int              @id @default(autoincrement())
+  userId             Int
+  userSubscriptionId Int
+  paymentIntentId    String
+  amount             Int
+  status             String
+  subscriptionName   String
+  tokens             Int
+  purchasedAt        DateTime         @default(now())
+  createdAt          DateTime         @default(now())
+  renewalType        RenewalType?
+  user               User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  userSubscription   UserSubscription @relation(fields: [userSubscriptionId], references: [id], onDelete: Cascade)
+}
+
+model TokenPricing {
+  id               Int      @id @default(autoincrement())
+  creditsPerDollar Int      @default(100)
+  isActive         Boolean  @default(true)
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+}
+
+model AiModel {
+  id                    Int                   @id @default(autoincrement())
+  key                   String
+  model                 String
+  name                  String                @unique
+  url                   String?
+  createdAt             DateTime              @default(now())
+  updatedAt             DateTime              @updatedAt
+  isAvailable           Boolean               @default(true)
+  inputCostPer1MTokens  Float                 @default(0.0)
+  outputCostPer1MTokens Float                 @default(0.0)
+  marginMultiplier      Float                 @default(2.0)
+  guestAllowed          Boolean               @default(false)
+  chats                 Chat[]
+  usageRecords          ModelUsageRecord[]
+  subscriptions         SubscriptionAiModel[]
+}
+
+model Conversation {
+  id        Int      @id @default(autoincrement())
+  userId    Int
+  title     String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  chats     Chat[]
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Chat {
+  id             Int                @id @default(autoincrement())
+  userId         Int
+  conversationId Int?
+  aiModelId      Int?
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+  aiModel        AiModel?           @relation(fields: [aiModelId], references: [id])
+  user           User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  shareToken     String?            @unique
+  Conversation   Conversation?      @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  messages       Message[]
+  usageRecords   ModelUsageRecord[]
+}
+
+model Message {
+  id           Int      @id @default(autoincrement())
+  chatId       Int
+  content      String
+  role         String
+  createdAt    DateTime @default(now())
+  inputTokens  Int?
+  outputTokens Int?
+  metadata     Json?
+  attachments  Json?
+  chat         Chat     @relation(fields: [chatId], references: [id], onDelete: Cascade)
+}
+
+model ModelUsageRecord {
+  id            Int      @id @default(autoincrement())
+  // Optional so a deleted conversation keeps its billing history
+  chatId        Int?
+  // Who was charged; kept even after the chat is deleted
+  userId        Int?
+  aiModelId     Int
+  inputTokens   Int      @default(0)
+  outputTokens  Int      @default(0)
+  inputCost     Float    @default(0.0)
+  outputCost    Float    @default(0.0)
+  totalCost     Float    @default(0.0)
+  tokensCharged Float
+  createdAt     DateTime @default(now())
+  aiModel       AiModel  @relation(fields: [aiModelId], references: [id], onDelete: Cascade)
+  chat          Chat?    @relation(fields: [chatId], references: [id], onDelete: SetNull)
+
+  @@index([chatId])
+  @@index([userId])
+  @@index([aiModelId])
+}
+
+enum Role {
+  admin
+  user
+}
+
+enum RenewalType {
+  MONTHLY
+  YEARLY
+  NONE
+}
+
+enum PlanType {
+  TRIAL
+  BASIC
+  STANDARD
+}
+
+// Daily message count for guests (no account). One row per guest per day.
+model GuestUsage {
+  id           Int      @id @default(autoincrement())
+  guestId      String
+  ip           String
+  day          String // YYYY-MM-DD (UTC)
+  count        Int      @default(0)
+  inputTokens  Int      @default(0)
+  outputTokens Int      @default(0)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@unique([guestId, day])
+  @@index([ip, day])
+}
+
+// Small key/value settings an admin can change (e.g. the guest daily limit)
+model AppSetting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
