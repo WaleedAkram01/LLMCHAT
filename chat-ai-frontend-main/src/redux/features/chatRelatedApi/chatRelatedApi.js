@@ -98,6 +98,15 @@ export const chatRelatedApi = apiSlice.injectEndpoints({
     }),
 
     // edit
+    // Ends a message that is still being answered (see requestId in Input)
+    stopChatMessage: builder.mutation({
+      query: (requestId) => ({
+        url: "ai/chat/stop",
+        method: "POST",
+        body: { requestId },
+      }),
+    }),
+
     editMessage: builder.mutation({
       query: (payload) => ({
         url: "ai/chat",
@@ -188,6 +197,7 @@ export const chatRelatedApi = apiSlice.injectEndpoints({
 export const {
   useGetAvailableTokensQuery,
   useSendChatMessageMutation,
+  useStopChatMessageMutation,
   useMergeResponsesMutation,
   useEditMessageMutation,
   useGetUserConversationsQuery,

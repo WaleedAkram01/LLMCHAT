@@ -1,6 +1,5 @@
 "use client";
 import { useState, useEffect } from "react";
-import { apiSlice } from "@/redux/features/apiSlice";
 import { Grid, Layout } from "lucide-react";
 import { FiMenu } from "react-icons/fi";
 import { toast } from "react-hot-toast";
@@ -30,7 +29,8 @@ const Chat = () => {
   const [viewMode, setViewMode] = useState("tile");
   const [modelError, setModelError] = useState("");
   const [isExpired, setIsExpired] = useState(false);
-  // The message on its way: { text, models, files, answered }
+  // The message on its way: { requestId, text, models, files, conversationId,
+  // answered, stopped }
   const [pending, setPending] = useState(null);
 
   const router = useRouter();
@@ -70,64 +70,39 @@ const Chat = () => {
   // Keep "writing..." until the reloaded conversation has the answer in it,
   // so the message never blinks out in between
   useEffect(() => {
-    if (pending?.answered && !isConversationsLoading) setPending(null);
+    if (pending?.answered && !pending.stopped && !isConversationsLoading) setPending(null);
   }, [conversations, isConversationsLoading]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Stopped: the prompt stays on screen. Reload until the server has it
-  // saved and marked stopped, and hide the saved copy until then.
-  const isStoppedPrompt = (chat) => {
+  // A stopped prompt stays on screen until its saved copy has been loaded
+  const isPendingPrompt = (chat) => {
     const prompt = chat.messages?.find((m) => m.role === "user");
-    return (
-      prompt &&
-      // by id, not time: the database clock can be off from the browser's
-      prompt.content === pending?.text &&
-      chat.id > (pending?.lastChatId ?? 0)
-    );
+    return prompt?.content === pending?.text && chat.id > (pending?.lastChatId ?? 0);
   };
   const stoppedSaved =
-    pending?.stopped &&
+    !!pending?.stopped &&
+    !!pending.answered &&
     conversations.some(
-      (c) =>
-        c.id === pending.conversationId &&
-        c.chats?.some((chat) => isStoppedPrompt(chat) && chat.messages.some((m) => m.isStopped))
+      (c) => c.id === pending.conversationId && c.chats?.some(isPendingPrompt)
     );
-  const shownConversations = pending?.stopped
-    ? conversations.map((c) =>
-        c.id === pending.conversationId
-          ? { ...c, chats: (c.chats || []).filter((chat) => !isStoppedPrompt(chat)) }
-          : c
-      )
-    : conversations;
-
   useEffect(() => {
     if (stoppedSaved) setPending(null);
   }, [stoppedSaved]);
 
-  useEffect(() => {
-    if (!pending?.stopped || !user?.id) return;
-    const reload = () =>
-      dispatch(
-        apiSlice.util.invalidateTags([
-          { type: "Conversations", id: user.id },
-          { type: "Tokens", id: user.id },
-          { type: "Conversation", id: pending.conversationId },
-        ])
-      );
-    const first = setTimeout(reload, 1000);
-    const poll = setInterval(reload, 6000);
-    const giveUp = setTimeout(() => setPending(null), 120000);
-    return () => {
-      clearTimeout(first);
-      clearInterval(poll);
-      clearTimeout(giveUp);
-      reload();
-    };
-  }, [pending?.stopped, pending?.sentAt, user?.id, dispatch]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Only in the conversation it was sent in, and never next to its saved copy
+  const pendingHere =
+    pending && (pending.conversationId ?? null) === (selectedConversationId ?? null);
+  const shownConversations = pendingHere
+    ? conversations.map((c) =>
+        c.id === selectedConversationId
+          ? { ...c, chats: (c.chats || []).filter((chat) => !isPendingPrompt(chat)) }
+          : c
+      )
+    : conversations;
 
   // Fallback in case the reload never comes
   useEffect(() => {
     if (!pending?.answered) return;
-    const timer = setTimeout(() => setPending(null), 8000);
+    const timer = setTimeout(() => setPending(null), 15000);
     return () => clearTimeout(timer);
   }, [pending]);
 
@@ -141,6 +116,17 @@ const Chat = () => {
     }
 
     console.log("Selected models:", models);
+  };
+
+  // A stopped prompt has no answers to re-run, so it goes to the models
+  // chosen at the top
+  const handleSubmitEdit = (conversationId, answeredModels = []) => {
+    const models = answeredModels.length ? answeredModels : selectedModels;
+    if (models.length === 0) {
+      toast.error("Please select at least one AI model first");
+      return;
+    }
+    return submitEdit(conversationId, models);
   };
 
   const handlePendingChange = (next) => {
@@ -163,7 +149,9 @@ const Chat = () => {
       // setSelectedConversationId(messageData.conversationId);
       dispatch(setSelectedConversationId(messageData.conversationId));
     }
-    setPending((p) => (p ? { ...p, answered: true } : p));
+    setPending((p) =>
+      p ? { ...p, answered: true, conversationId: messageData.conversationId } : p
+    );
     setRefreshHistory((prev) => prev + 1);
   };
 
@@ -271,8 +259,8 @@ const Chat = () => {
                     startEditMode={startEditMode}
                     cancelEditMode={cancelEditMode}
                     updateEditContent={updateEditContent}
-                    submitEdit={submitEdit}
-                    hidePlaceholder={!!pending}
+                    submitEdit={handleSubmitEdit}
+                    hidePlaceholder={!!pendingHere}
                     key={`${refreshHistory}-${selectedConversationId}`}
                   />
                 </div>
@@ -297,14 +285,14 @@ const Chat = () => {
                     startEditMode={startEditMode}
                     cancelEditMode={cancelEditMode}
                     updateEditContent={updateEditContent}
-                    submitEdit={submitEdit}
-                    hidePlaceholder={!!pending}
+                    submitEdit={handleSubmitEdit}
+                    hidePlaceholder={!!pendingHere}
                     key={`${refreshHistory}-${selectedConversationId}`}
                   />
                 </div>
               )}
 
-              {pending && <PendingMessage pending={pending} />}
+              {pendingHere && <PendingMessage key={pending.requestId} pending={pending} />}
             </div>
 
             <Input

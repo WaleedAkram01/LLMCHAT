@@ -255,9 +255,7 @@ export default function ChatHistory({
                                     submitEdit(
                                       conversation.id,
                                       // Re-run the models that answered this prompt
-                                      getModelsFromConversation({ chats: [chat] }).length
-                                        ? getModelsFromConversation({ chats: [chat] })
-                                        : getModelsFromConversation(conversation)
+                                      getModelsFromConversation({ chats: [chat] })
                                     )
                                   }
                                   disabled={isEditing}
@@ -567,7 +565,7 @@ export default function ChatHistory({
                   </div>
                 );
               })
-            ) : (
+            ) : hidePlaceholder ? null : (
               <div className="text-gray-500 italic">
                 No messages in this conversation
               </div>

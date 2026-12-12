@@ -19,6 +19,8 @@ router.post(
   ownsConversation,
   aiController.getResponse
 );
+// The Stop button: ends the caller's own running message
+router.post("/chat/stop", protect, validate(schemas.stopChat), aiController.stopResponse);
 // below is with filter check on client side
 router.get("/models", protect, selfOnly, aiController.getAvailableModels);
 // below allModels is without any filter being used on admin panel

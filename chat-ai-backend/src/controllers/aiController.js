@@ -9,6 +9,7 @@ import { resolveUserUpload } from "../routes/uploadRoutes.js";
 import logger from "../utils/logger.js";
 import { decryptSecret, encryptSecret } from "../utils/secretBox.js";
 import { checkPlanForChat, getPlanAccess } from "../services/planAccess.js";
+import { stopRequest, watchForStop } from "../services/stopRequests.js";
 
 // Provider API keys must never leave the server
 const toPublicModel = ({ key, ...model }) => ({
@@ -623,22 +624,22 @@ class AiController {
     }
   }
 
+  async stopResponse(req, res) {
+    stopRequest(req.user.id, req.body.requestId);
+    return res.status(200).json({ status: true, message: "Stopped", data: null });
+  }
+
   async getResponse(req, res) {
-    // The user pressed Stop: the browser closed the request before we answered
-    let cancelled = false;
-    let signalStop;
-    const stopped = new Promise((resolve) => (signalStop = resolve));
-    res.on("close", () => {
-      if (!res.writableEnded) {
-        cancelled = true;
-        signalStop([]);
-      }
-    });
+    // Set when the user presses Stop (POST /ai/chat/stop). Closing the tab is
+    // not a stop: the answer is still finished and saved.
+    const stop = watchForStop(req.user.id, req.body.requestId);
+    const untilStop = (work, valueIfStopped) =>
+      Promise.race([work, stop.promise.then(() => valueIfStopped)]);
     // Saves and charges one answer. Nothing new is saved after Stop, and the
     // clean-up waits for saves that had already started.
     const saves = [];
     const saveAnswer = async (save) => {
-      if (cancelled) return undefined;
+      if (stop.stopped) return undefined;
       const saving = save();
       saves.push(saving.catch(() => {}));
       return saving;
@@ -672,6 +673,15 @@ class AiController {
         return res.status(400).json({
           status: false,
           message: "User ID is required",
+          data: null,
+        });
+      }
+
+      // Checked before an edit removes the old answers
+      if (isEditMode && !requestedModels?.length) {
+        return res.status(400).json({
+          status: false,
+          message: "You must select at least one AI model before prompting",
           data: null,
         });
       }
@@ -736,6 +746,8 @@ class AiController {
           chat.messages.forEach((message) => {
             // Error cards are for the user only, not context for the models
             if (message.metadata?.error) return;
+            // Nor are prompts the user stopped: they have no answer
+            if (message.metadata?.stopped) return;
             conversationHistory.push({
               role: message.role,
               content: message.content,
@@ -978,7 +990,7 @@ class AiController {
         }
 
         // Generate thinking using all selected models IN PARALLEL
-        const thinkingPromises = validTokenCosts.map(
+        const thinkingPromises = (stop.stopped ? [] : validTokenCosts).map(
           async ({
             model: thinkingModel,
             cost: thinkingCost,
@@ -997,6 +1009,7 @@ class AiController {
 
               logger.debug(`Completed thinking with ${thinkingModel.name}`);
 
+              await saveAnswer(async () => {
               await this.chargeUsage(
                 userIdInt,
                 chat.id,
@@ -1018,6 +1031,7 @@ class AiController {
                     isThinking: true,
                   },
                 },
+              });
               });
 
               return {
@@ -1045,7 +1059,7 @@ class AiController {
         );
         const startTime = Date.now();
 
-        const parallelThinkingResults = await Promise.all(thinkingPromises);
+        const parallelThinkingResults = await untilStop(Promise.all(thinkingPromises), []);
 
         const endTime = Date.now();
         logger.debug(`Parallel thinking completed in ${endTime - startTime}ms`);
@@ -1445,7 +1459,7 @@ class AiController {
           }
 
           // Generate web search responses with all selected models
-          const promises = (cancelled ? [] : modelsToUse).map(async (AIModel) => {
+          const promises = (stop.stopped ? [] : modelsToUse).map(async (AIModel) => {
             try {
               logger.debug(`\n🔍 Starting web search with ${AIModel.name}...`);
               logger.debug(
@@ -1565,7 +1579,7 @@ Make sure to include relevant sources. Address just the original query directly 
             }
           });
           logger.debug("Waiting for all web search responses...");
-          responses = await Promise.race([Promise.all(promises), stopped]);
+          responses = await untilStop(Promise.all(promises), []);
           logger.debug(`✅ Received ${responses.length} web search responses`);
           logger.debug(
             "==================== WEB SEARCH COMPLETE ===================="
@@ -1676,7 +1690,7 @@ Make sure to include relevant sources. Address just the original query directly 
             userMessage = newUserMessage;
           }
 
-          const promises = (cancelled ? [] : modelsToUse).map(async (AIModel) => {
+          const promises = (stop.stopped ? [] : modelsToUse).map(async (AIModel) => {
             try {
               const usage = {};
               let enhancedPrompt = promptContent;
@@ -1831,7 +1845,7 @@ Address just the original query directly in your response - do not include the t
             }
           });
 
-          responses = await Promise.race([Promise.all(promises), stopped]);
+          responses = await untilStop(Promise.all(promises), []);
         }
       }
 
@@ -1845,7 +1859,8 @@ Address just the original query directly in your response - do not include the t
       // Handle merging - applies to both scenarios
       if (
         (mergeResponse || mergeExistingResponses) &&
-        mergeableResponses.length > 1
+        mergeableResponses.length > 1 &&
+        !stop.stopped
       ) {
         try {
           const mergeUsage = {};
@@ -1976,13 +1991,17 @@ Address just the original query directly in your response - do not include the t
       }
 
       // The user pressed Stop: keep their prompt, drop and refund the answers
-      if (cancelled && chat && !mergeExistingResponses) {
+      if (stop.stopped && chat && !mergeExistingResponses) {
         await Promise.all(saves);
         await this.keepStoppedPrompt(userIdInt, chat.id, userMessage?.id, lastUsageId);
         await prisma.conversation
           .update({ where: { id: conversation.id }, data: { updatedAt: new Date() } })
           .catch(() => {});
-        return;
+        return res.status(200).json({
+          status: true,
+          message: "Stopped",
+          data: { stopped: true, chatId: chat.id, conversationId: conversation.id },
+        });
       }
 
       await prisma.conversation.update({

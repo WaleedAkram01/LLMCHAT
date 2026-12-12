@@ -33,24 +33,24 @@ export default function PendingMessage({ pending }) {
       {pending.stopped ? (
         <p className="text-xs text-gray-400 italic ml-11">Stopped</p>
       ) : (
-      <div className="space-y-3">
-        {pending.models.map((model) => (
-          <div key={model} className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-full bg-blue-600 text-white text-sm font-semibold flex items-center justify-center shrink-0">
-              {model[0]?.toUpperCase()}
-            </div>
-            <span className="text-sm font-semibold text-gray-800">{model}</span>
-            <span className="flex items-center gap-1 text-sm text-gray-500">
-              is writing
-              <span className="flex gap-0.5 ml-0.5" aria-hidden="true">
-                <span className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce [animation-delay:-0.3s]" />
-                <span className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce [animation-delay:-0.15s]" />
-                <span className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce" />
+        <div className="space-y-3">
+          {pending.models.map((model) => (
+            <div key={model} className="flex items-center gap-3">
+              <div className="w-8 h-8 rounded-full bg-blue-600 text-white text-sm font-semibold flex items-center justify-center shrink-0">
+                {model[0]?.toUpperCase()}
+              </div>
+              <span className="text-sm font-semibold text-gray-800">{model}</span>
+              <span className="flex items-center gap-1 text-sm text-gray-500">
+                is writing
+                <span className="flex gap-0.5 ml-0.5" aria-hidden="true">
+                  <span className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce [animation-delay:-0.3s]" />
+                  <span className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce [animation-delay:-0.15s]" />
+                  <span className="w-1.5 h-1.5 bg-gray-400 rounded-full animate-bounce" />
+                </span>
               </span>
-            </span>
-          </div>
-        ))}
-      </div>
+            </div>
+          ))}
+        </div>
       )}
     </div>
   );

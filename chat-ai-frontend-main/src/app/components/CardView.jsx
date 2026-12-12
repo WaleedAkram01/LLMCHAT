@@ -289,9 +289,7 @@ export default function CardView({
                                   handleSubmitEdit(
                                     conversation.id,
                                     // Re-run the models that answered this prompt
-                                    getModelsFromConversation({ chats: [chat] }).length
-                                      ? getModelsFromConversation({ chats: [chat] })
-                                      : getModelsFromConversation(conversation)
+                                    getModelsFromConversation({ chats: [chat] })
                                   )
                                 }
                                 className="px-3 py-1 text-sm bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors flex items-center"
@@ -602,7 +600,7 @@ export default function CardView({
                   <div className="pt-2 border-b border-black/50"></div>
                 </div>
               ))
-            ) : (
+            ) : hidePlaceholder ? null : (
               <div className="text-gray-500 italic">
                 No messages in this conversation
               </div>

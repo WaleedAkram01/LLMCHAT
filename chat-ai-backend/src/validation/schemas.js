@@ -65,11 +65,15 @@ export const schemas = {
     editMessageId: optionalId,
     webSearchEnabled: z.boolean().optional(),
     thinkEnabled: z.boolean().optional(),
+    // Names this message so the Stop button can end it
+    requestId: z.string().min(1).max(100).optional(),
     files: z
       .array(z.looseObject({ filename: z.string().min(1).max(255) }))
       .max(5)
       .optional(),
   }),
+
+  stopChat: z.looseObject({ requestId: z.string().min(1).max(100) }),
 
   createConversation: z.looseObject({
     userId: id,

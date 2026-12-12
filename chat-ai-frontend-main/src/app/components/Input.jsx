@@ -12,14 +12,15 @@ import {
   Square,
 } from "lucide-react";
 import { useSelector, useDispatch } from "react-redux";
-import { setSelectedConversationId } from "@/redux/features/auth/authSlice";
 import {
   selectCurrentUser,
   selectCurrentToken,
+  setSelectedConversationId,
 } from "@/redux/features/auth/authSlice";
 import {
   useGetAvailableTokensQuery,
   useSendChatMessageMutation,
+  useStopChatMessageMutation,
   useCreateConversationMutation,
   useDeleteConversationMutation,
 } from "@/redux/features/chatRelatedApi/chatRelatedApi";
@@ -61,28 +62,21 @@ export default function Input({
 
   const [createConversation] = useCreateConversationMutation();
   const dispatch = useDispatch();
-  // The request on its way, so Stop can cancel it
-  const sendRequestRef = useRef(null);
-  // Set at once on send, so a fast second Enter can't send twice
-  const sendingRef = useRef(false);
+  const [stopChatMessage] = useStopChatMessageMutation();
+  // The message on its way: { requestId, stopped, conversation }
+  const sendRef = useRef(null);
 
-  // Stop: the prompt stays in the chat (it can be edited there with the pencil)
-  // and the box is free again. The server keeps the prompt, drops the answers
-  // and refunds them once the models finish.
+  // Stop: the prompt stays in the chat, where the pencil edits it, and the box
+  // is free at once. The server saves the prompt without any answer.
   const stopSending = (e) => {
-    // React reuses this <button> as the Submit button in the same click, so
-    // without this the click would submit the restored text straight away
+    // React may turn this same button into Submit before the click is over,
+    // which would then submit the form
     e?.preventDefault();
-    const send = sendRequestRef.current;
-    if (!send) return;
-    sendRequestRef.current = null;
-    sendingRef.current = false;
+    const send = sendRef.current;
+    if (!send || send.stopped) return;
     send.stopped = true;
-    send.abort();
-    onPendingChange?.((p) =>
-      p ? { ...p, stopped: true, conversationId: send.conversationId } : p
-    );
-    if (!selectedConversationId) dispatch(setSelectedConversationId(send.conversationId));
+    stopChatMessage(send.requestId);
+    onPendingChange?.((p) => (p?.requestId === send.requestId ? { ...p, stopped: true } : p));
     setIsSending(false);
   };
   const [deleteConversation] = useDeleteConversationMutation();
@@ -204,7 +198,7 @@ export default function Input({
   const handleSubmit = async (e) => {
     e.preventDefault();
     // Enter pressed again while the answer is on its way
-    if (sendingRef.current) return;
+    if (sendRef.current && !sendRef.current.stopped) return;
     if (disabled) {
       toast.error("Please upgrade your subscription to continue chatting");
       return;
@@ -226,53 +220,54 @@ export default function Input({
     setError("");
     console.log("Selected models are", selectedModels);
 
+    const userMessage = inputValue;
+    const sentFiles = uploadedFiles;
+    // A first message stopped while its conversation was still being created:
+    // this one belongs in that same conversation
+    const earlier = sendRef.current;
+    const send = {
+      requestId: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      stopped: false,
+      conversation: null,
+    };
+    sendRef.current = send;
+    // Updates the "writing..." block only while it still shows this message
+    const updatePending = (change) =>
+      onPendingChange?.((p) => (p?.requestId === send.requestId ? change(p) : p));
     // Set when this send creates the conversation, so a failed first send
     // doesn't leave an empty conversation behind in the sidebar.
     let createdConversationId = null;
-    let send = null;
-    const userMessage = inputValue;
-    const sentFiles = uploadedFiles;
-    sendingRef.current = true;
+
     setIsSending(true);
     // Clear the box and show the message in the chat straight away
     setValue("");
     setUploadedFiles([]);
     onPendingChange?.({
+      requestId: send.requestId,
       text: userMessage,
       models: selectedModels,
       files: sentFiles,
-      sentAt: Date.now(),
+      conversationId: selectedConversationId,
     });
-    try {
 
-      // If no conversation is selected, create a new conversation
-      let conversationId = selectedConversationId;
+    try {
+      let conversationId =
+        selectedConversationId || (earlier?.stopped && (await earlier.conversation)) || null;
       if (!conversationId) {
-        try {
-          const title =
-            userMessage ||
-            (uploadedFiles.length > 0
-              ? `File: ${uploadedFiles[0].originalName}`
-              : "New Chat");
-          const newConversation = await createConversation({
-            userId: user.id,
-            title: title.length > 50 ? title.substring(0, 50) + "..." : title,
-          }).unwrap();
-          conversationId = newConversation.id;
-          createdConversationId = newConversation.id;
-        } catch (err) {
-          console.error("Failed to create conversation:", err);
-          toast.error(apiErrorMessage(err, "Failed to start a new conversation"));
-          onPendingChange?.(null);
-          setValue(userMessage);
-          setUploadedFiles(sentFiles);
-          sendingRef.current = false;
-          setIsSending(false);
-          return;
-        }
+        const title =
+          userMessage || (sentFiles.length > 0 ? `File: ${sentFiles[0].originalName}` : "New Chat");
+        const creating = createConversation({
+          userId: user.id,
+          title: title.length > 50 ? title.substring(0, 50) + "..." : title,
+        }).unwrap();
+        send.conversation = creating.then((c) => c.id).catch(() => null);
+        conversationId = (await creating).id;
+        createdConversationId = conversationId;
       }
 
-      const request = sendChatMessage({
+      // Sent even if Stop was already pressed: the server then only saves the prompt
+      const result = await sendChatMessage({
+        requestId: send.requestId,
         content: userMessage,
         models: selectedModels,
         mergeResponse: mergeResponse,
@@ -281,16 +276,19 @@ export default function Input({
         userId: user.id,
         conversationId: conversationId,
         files: sentFiles,
-      });
-      send = { conversationId, stopped: false, abort: () => request.abort() };
-      sendRequestRef.current = send;
-      const result = await request.unwrap();
-      if (send.stopped) return;
+      }).unwrap();
 
-      let aiResponses = [];
+      if (send.stopped) {
+        // The prompt is saved now: show the saved one, with its pencil
+        if (createdConversationId) dispatch(setSelectedConversationId(conversationId));
+        updatePending((p) => ({ ...p, conversationId, answered: true }));
+        return;
+      }
 
+      const aiResponses = result?.responses || [
+        { name: "AI", response: result?.answer || "No answer received." },
+      ];
       if (result?.responses) {
-        aiResponses = result.responses;
         const failed = aiResponses.filter((r) => r.error);
         if (failed.length && failed.length === aiResponses.length) {
           toast.error(
@@ -308,47 +306,35 @@ export default function Input({
             icon: "ℹ️",
           });
         }
-      } else {
-        aiResponses = [
-          {
-            name: "AI",
-            response: result?.answer || "No answer received.",
-          },
-        ];
       }
 
       if (user) {
-        if (onNewMessage) {
-          onNewMessage({
-            userMessage,
-            aiResponses,
-            timestamp: new Date(),
-            models: selectedModels,
-            conversationId: conversationId,
-            files: sentFiles,
-          });
-        }
+        onNewMessage?.({
+          userMessage,
+          aiResponses,
+          timestamp: new Date(),
+          models: selectedModels,
+          conversationId: conversationId,
+          files: sentFiles,
+        });
       }
-
     } catch (err) {
-      // Stop has already put everything back
-      if (send?.stopped) return;
-      // Give the text back so it can be edited and sent again
-      onPendingChange?.(null);
-      setValue(userMessage);
-      setUploadedFiles(sentFiles);
-
       console.error(err);
       toast.error(apiErrorMessage(err, "Failed to send message. Please try again."));
+      updatePending(() => null);
+      // Give the text back to send again, unless something new was typed
+      // after Stop
+      setValue((current) => current || userMessage);
+      setUploadedFiles((current) => (current.length ? current : sentFiles));
       if (createdConversationId) {
         deleteConversation({ conversationId: createdConversationId, userId: user.id }).catch(
           () => {}
         );
       }
     } finally {
-      if (!send?.stopped) {
-        sendRequestRef.current = null;
-        sendingRef.current = false;
+      // After Stop the box may already be busy with the next message
+      if (sendRef.current === send && !send.stopped) {
+        sendRef.current = null;
         setIsSending(false);
       }
     }
