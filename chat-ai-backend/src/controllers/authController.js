@@ -16,24 +16,31 @@ import logger from "../utils/logger.js";
 
 // Google sign-in needs the Firebase Admin key file. Without it the rest of
 // the app still works; only Google sign-in is turned off.
-// Render puts secret files in /etc/secrets; locally the file is in chat-ai-backend/
+// Railway: the whole file is pasted into FIREBASE_SERVICE_ACCOUNT. Render puts
+// secret files in /etc/secrets. Locally the file is in chat-ai-backend/.
 const serviceAccountPath = [
   new URL("../../serviceAccountKey.json", import.meta.url),
   "/etc/secrets/serviceAccountKey.json",
 ].find((file) => fs.existsSync(file));
 let googleSignInReady = admin.apps.length > 0;
 if (!googleSignInReady) {
-  if (serviceAccountPath) {
-    admin.initializeApp({
-      credential: admin.credential.cert(
-        JSON.parse(fs.readFileSync(serviceAccountPath, "utf8"))
-      ),
-    });
-    googleSignInReady = true;
-  } else {
-    logger.warn(
-      "serviceAccountKey.json not found in chat-ai-backend/: Google sign-in is turned off"
-    );
+  try {
+    const serviceAccount =
+      process.env.FIREBASE_SERVICE_ACCOUNT ||
+      (serviceAccountPath && fs.readFileSync(serviceAccountPath, "utf8"));
+    if (serviceAccount) {
+      admin.initializeApp({
+        credential: admin.credential.cert(JSON.parse(serviceAccount)),
+      });
+      googleSignInReady = true;
+    } else {
+      logger.warn(
+        "No FIREBASE_SERVICE_ACCOUNT and no serviceAccountKey.json: Google sign-in is turned off"
+      );
+    }
+  } catch {
+    // The error text can contain parts of the key, so it is not logged
+    logger.error("The Firebase service account is not valid JSON or is incomplete: Google sign-in is turned off");
   }
 }
 // Generate JWT token
