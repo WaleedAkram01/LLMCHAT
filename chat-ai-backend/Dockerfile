@@ -1,27 +1,22 @@
-FROM node:20-slim
+FROM node:20-bookworm-slim
 
-ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD true
+# Chrome is installed below, so puppeteer must not download its own copy
+ENV PUPPETEER_SKIP_DOWNLOAD=true
 
-RUN mkdir -p /home/node/app/node_modules && chown -R node:node /home/node/app
-
-RUN chmod 777 /home/node/app
 WORKDIR /home/node/app
 
-COPY package*.json ./
-
+# openssl: needed by Prisma. Chrome: turns invoices into PDF files.
 RUN apt-get update \
-    && apt-get install -y wget gnupg \
-    && wget -q -O - https://dl-ssl.google.com/linux/linux_signing_key.pub | apt-key add - \
-    && sh -c 'echo "deb [arch=amd64] http://dl.google.com/linux/chrome/deb/ stable main" >> /etc/apt/sources.list.d/google.list' \
-    && apt-get update \
-    && apt-get install -y google-chrome-stable fonts-ipafont-gothic fonts-wqy-zenhei fonts-opensymbol fonts-noto-color-emoji fonts-thai-tlwg fonts-kacst fonts-freefont-ttf libxss1 \
-      --no-install-recommends \
-    && rm -rf /var/lib/apt/lists/*
+    && apt-get install -y --no-install-recommends ca-certificates openssl wget fonts-liberation fonts-noto-color-emoji \
+    && wget -q -O /tmp/chrome.deb https://dl.google.com/linux/direct/google-chrome-stable_current_amd64.deb \
+    && apt-get install -y --no-install-recommends /tmp/chrome.deb \
+    && rm -rf /tmp/chrome.deb /var/lib/apt/lists/*
+
+COPY package*.json ./
 RUN npm install
-RUN npm install --arch=x64 --platform=linux sharp
-RUN npm i --os=linux --cpu=x64 sharp@0.32 --ignore-engines
 
 COPY --chown=node:node . .
+RUN npx prisma generate && mkdir -p src/uploads && chown node:node src/uploads
 
 EXPOSE 8080
 

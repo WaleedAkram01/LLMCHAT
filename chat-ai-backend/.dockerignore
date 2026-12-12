@@ -2,4 +2,9 @@ node_modules
 npm-debug.log
 Dockerfile
 .dockerignore
+.git
 .env
+.env.*
+serviceAccountKey.json
+temp
+src/uploads

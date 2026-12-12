@@ -16,10 +16,14 @@ import logger from "../utils/logger.js";
 
 // Google sign-in needs the Firebase Admin key file. Without it the rest of
 // the app still works; only Google sign-in is turned off.
-const serviceAccountPath = new URL("../../serviceAccountKey.json", import.meta.url);
+// Render puts secret files in /etc/secrets; locally the file is in chat-ai-backend/
+const serviceAccountPath = [
+  new URL("../../serviceAccountKey.json", import.meta.url),
+  "/etc/secrets/serviceAccountKey.json",
+].find((file) => fs.existsSync(file));
 let googleSignInReady = admin.apps.length > 0;
 if (!googleSignInReady) {
-  if (fs.existsSync(serviceAccountPath)) {
+  if (serviceAccountPath) {
     admin.initializeApp({
       credential: admin.credential.cert(
         JSON.parse(fs.readFileSync(serviceAccountPath, "utf8"))
