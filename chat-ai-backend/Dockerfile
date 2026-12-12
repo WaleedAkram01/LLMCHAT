@@ -13,7 +13,9 @@ RUN apt-get update \
     && rm -rf /tmp/chrome.deb /var/lib/apt/lists/*
 
 COPY package*.json ./
-RUN npm install
+# Installs the exact locked versions. openai 4 lists zod 3 as an optional peer,
+# but this app uses zod 4 only for its own checks, so that conflict is harmless.
+RUN npm ci --legacy-peer-deps
 
 COPY --chown=node:node . .
 RUN npx prisma generate && mkdir -p src/uploads && chown node:node src/uploads
