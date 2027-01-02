@@ -1,6 +1,6 @@
 # Project Audit: what is broken, what is missing, what to fix
 
-Last updated: 2026-12-12
+Last updated: 2026-12-17
 
 Apps:
 - `chat-ai-frontend-main`: user app (Next.js, port 3000)
@@ -21,8 +21,8 @@ Status values: `todo` · `done` · `needs-user` (only you can do it) · `ask-fir
 | P1 | Guest mode (new) | GUEST-1..4 |
 | P2 | Admin panel | ADM-1..12 |
 | P3 | Missing user features | USER-1..6 |
-| P4 | Stripe | STRIPE-1..7 (ask-first) |
-| P4 | No plan may lose money: real AI prices + credit rate | BILL-6 (ask-first) |
+| P4 | Stripe | STRIPE-1..6 (done 2027-01-02), STRIPE-7 open |
+| P4 | No plan may lose money: real AI prices + credit rate | BILL-6 (done; plan prices ask-first) |
 | P5 | Setup / docs | DOC-1..4 |
 | P6 | Going live | DEPLOY-1..6 |
 | Only you | Keys, secrets | TODO-1..4 |
@@ -33,7 +33,7 @@ Status values: `todo` · `done` · `needs-user` (only you can do it) · `ask-fir
 
 1. The user sends a message from `Input.jsx`, with the selected models, merge, think and web-search flags, and files. It goes to `POST /api/v1/ai/chat`.
 2. The backend checks login, validates the input (max 10 models) and checks that the user owns the chat.
-3. Balance pre-check: an **estimate** of 200 input and 500 output tokens per model, plus the merger. If the balance is too low, the request returns **402**.
+3. Balance pre-check: an **estimate** per model from the real prompt, files and history, assuming a full-length answer (4,096 tokens), plus think and merge calls. If the balance is too low, the request returns **402**. Each model is sent only its own earlier answers, at most 3,000 tokens of history.
 4. Each model is called in parallel. The provider reports real token usage (`prompt_tokens` / `completion_tokens`). If it reports nothing, the estimate is about 4 characters per token.
 5. Each successful model is charged separately:
 
@@ -48,11 +48,11 @@ Status values: `todo` · `done` · `needs-user` (only you can do it) · `ask-fir
 6. Failed models are **not** charged.
 7. Merger: one extra call to the model named in `MERGER_MODEL_NAME` (default "Groq"), charged the same way.
 8. Think mode: an extra "reasoning" call, charged at the price of the database row with the same name.
-9. Web search: only tokens are charged; per-search fees are not.
+9. Web search: tokens plus a fee per search ($0.025 OpenAI/xAI, $0.005 others), with the same margin.
 
 How the original did it: it charged a **fixed estimate** per call (200/500 tokens) instead of real usage. When the balance was too low it raised an error and then ignored it, so the answer was free.
 
-Known gaps: BILL-3 and BILL-6 below. BILL-6 explains how the margin works and what each plan can cost us.
+BILL-6 below explains how the margin works, the real prices and what each plan can cost us.
 
 ---
 
@@ -196,9 +196,9 @@ Known gaps: BILL-3 and BILL-6 below. BILL-6 explains how the margin works and wh
 - Think and merge are priced by row **name**, which may be a different model from the one actually called.
 - **Fix:** run the balance check first, and price by the model actually used.
 
-### BILL-3: The pre-check is an estimate, so the last message can be partly free — `todo`
-- Two requests sent at the same time can both pass the check. The final charge is capped at the remaining balance.
-- Acceptable for the demo; documented here.
+### BILL-3: The pre-check is an estimate, so the last message can be partly free — `done`
+- The check now uses the real prompt, files and history and a full-length answer (BILL-6).
+- Still open: two requests sent at the same moment can both pass the check. The final charge is capped at the remaining balance, so the loss is at most one request.
 
 ### BILL-4: Paid plan rules are only enforced in the UI — `done`
 - The chat endpoint ignored plan expiry and the plan's model list; it checked only the balance.
@@ -212,80 +212,75 @@ Known gaps: BILL-3 and BILL-6 below. BILL-6 explains how the margin works and wh
 - Usage records cascaded with the chat, so the dashboard and per-user usage lost those charges.
 - **Fix:** usage records now keep `userId` and survive the delete (`chatId` becomes empty). The 97 live records were backfilled.
 
-### BILL-6: Credits, real AI prices and plan prices must match, so no plan loses money — `ask-first`
+### BILL-6: Credits, real AI prices and plan prices must match, so no plan loses money — `done` (plan prices: `ask-first`)
 
-**Nothing has been changed yet.** Live values were read on 2026-12-12.
-
-**The rule.** The most a plan can cost us, if the user spends every credit, is:
+**The rule.** If a user spends every credit, the most a plan can cost us is:
 
 ```
 max AI cost of a plan = plan credits ÷ ( marginMultiplier × creditsPerDollar )
 ```
 
-This is only true when the model costs in the admin panel are the provider's **real** prices. Today they are guesses.
+This holds only when the model costs in the admin panel are the providers' **real** prices.
 
-**Today:** `marginMultiplier` = 2 and `creditsPerDollar` = 10,000, so 20,000 credits stand for $1 of AI cost.
+**Done on 2026-12-17**
 
-| Plan | Price | Credits | Max AI cost by the rule | Result |
-|---|---|---|---|---|
-| Free trial | $0 | 500,000 | $25 | −$25 per user |
-| Basic (monthly) | $20 | 1,000,000 | $50 | −$30 |
-| Standard (monthly) | $40 | 2,000,000 | $100 | −$60 |
-
-**Why we are not losing that much today.** The costs saved for our working models are far above the real ones, which hides the problem:
-
-| Model | Saved cost (in / out per 1M) | Real price (in / out per 1M) | Worst real cost of 1,000,000 credits today |
-|---|---|---|---|
-| Groq (`openai/gpt-oss-20b`) | $5 / $10 | $0.17 / $0.36 | about $1.80 |
-| GPT-OSS-120B | $5 / $10 | $0.33 / $0.71 | about $3.55 |
-| Qwen3 (`qwen/qwen3.8-27b`) | $5 / $10 | $0.80 / $4.00 | **$20, all of Basic's price** |
-| Mistral (`mistral-small-latest`) | $10 / $10 | $0.15 / $0.60 | about $3 |
-| Deepseek (`deepseek-chat`) | $10 / $10 | $0.30 / $1.20 (peak hours) | about $6 |
-
-The real prices come from third-party pages found on 2026-12-12 ([Groq GPT-OSS](https://omidsaffari.com/blog/groq-pricing), [Groq Qwen](https://plugsky.com/articles/groq-pricing), [Mistral](https://www.maximem.ai/blog/mistral-api-pricing-2026), [DeepSeek](https://costgoat.com/pricing/deepseek-api)). Sources disagree on some of them: Groq seems to have raised GPT-OSS prices around 1 December, and no source names `deepseek-chat` itself. **Check each provider's own pricing page before saving a price.**
-
-**Two ways this becomes a real loss:**
-1. **Saving the real prices but leaving the rate at 10,000.** The first table then becomes true: Basic can cost $50. Prices and rate must change together.
-2. **Turning on an expensive model with its current saved cost.** Chat-Gpt (`gpt-4o`) is saved as $5 / $5 and Claude as $10 / $10, and their real output prices are higher than that. They are switched off today. Correct their costs before switching them on.
-
-**Proposed change:** real model prices **and** `creditsPerDollar` = **50,000** (margin stays 2, so 100,000 credits stand for $1 of real AI cost).
-
-| Plan | Price | Max AI cost | Minimum left for us |
-|---|---|---|---|
-| Free trial, as now (500,000) | $0 | $5 | −$5 per user |
-| Free trial, reduced to 100,000 | $0 | $1 | −$1 per user |
-| Basic (monthly) | $20 | $10 | **+$10** |
-| Standard (monthly) | $40 | $20 | **+$20** |
-
-- "Left for us" is before payment fees, hosting and tax. A user who doesn't spend every credit leaves us more.
-- Plan prices, paid credits and Stripe stay as they are.
-- It is fairer to users too. An average Groq message so far (about 5,800 tokens in, 560 out) costs about 700 credits today and would cost about 120. Qwen3 gets a little dearer: about 165 → 225 credits.
-- Changing only the rate, without the real prices, would make every chat 5 times dearer for users. Don't do that either.
-
-**Other places where money can leak:**
-
-| # | Leak | Suggested fix |
+| What | Before | Now |
 |---|---|---|
-| 1 | Free trial: 500,000 credits for 365 days, and fake sign-ups are easy while email verification is off | Trial of 100,000 credits for 30 days; turn verification on (TODO-5) |
-| 2 | The whole chat history is sent with every message. One real call had 346,987 input tokens | Send only the latest part of a long chat |
-| 3 | The balance check assumes 200 tokens in and 500 out (BILL-3), so the last message can cost more than the balance, and we pay the rest | Estimate from the real length of the history |
-| 4 | Answers have no length limit (only Perplexity has one, 4,000 tokens) | Set a limit for every model |
-| 5 | Guests: 10 free messages a day (30 per IP address). Their tokens are recorded but not turned into a cost, and there is no limit for all guests together | Allow only the cheapest model, record usage, add a daily total limit |
-| 6 | Stopped answers are refunded, but the provider still charges us | Accept for now; limit refunds per day if it is abused |
-| 7 | Web-search fees per search are not charged | Add a fixed credit charge per search |
-| 8 | Referral: 10,000 credits for the referrer (max 20 friends), 5,000 for the friend | Fine at the new rate: $2 at most per referrer |
+| `creditsPerDollar` (admin → credits ratio) | 10,000 | **50,000** (margin stays 2, so 100,000 credits = $1 of real AI cost) |
+| Model costs (admin → models) | Round guesses ($5–$10 per 1M) | Real prices (table below) |
+| Free trial for new users | 500,000 credits, 365 days | **100,000 credits, 30 days** (existing users keep theirs) |
+| `scripts/seedDefaults.js` (new database) | 100 credits per $1 | Same as live: 50,000, trial 100,000 for 30 days |
 
-**Yearly plans: good for us, unfair to the buyer.** A yearly Basic costs $200 but gives its 1,000,000 credits **once**, the same as one $20 month (`purchaseController.js`, `creditTokensOnce`). Giving 12 months of credits would cost us at most $120 of $200 at the new rate, so there is still at least $80 left. This touches the payment code, so it waits for your decision with section 9.
+The old values are saved in the scratchpad file `pricing-backup-2026-12-17.json`.
 
-**Order of work:**
-1. Confirm the real prices on the providers' own pages.
-2. In the same sitting, save the real prices (admin → models) and set the rate to 50,000 (admin → credits ratio). Do it when nobody is chatting.
-3. Set the same rate in `scripts/seedDefaults.js`, so a new database starts correctly.
-4. Reduce the free trial for new users. Existing balances stay as they are.
-5. Send one message with each working model and check the charge: `real cost × 2 × 50,000`.
-6. Fix leaks 2, 3 and 4, then 5 and 7, with tests.
-7. Correct slide 14: "Credit limits keep our cost under control".
-8. Check provider prices again every month; they change.
+| Model | Saved now (USD per 1M, in / out) | Source |
+|---|---|---|
+| Groq (`openai/gpt-oss-20b`) | 0.17 / 0.36 | [console.groq.com/docs/models](https://console.groq.com/docs/models) |
+| GPT-OSS-120B | 0.33 / 0.71 | same |
+| Qwen3 (`qwen/qwen3.8-27b`) | 0.80 / 4.00 | same |
+| Mistral (`mistral-small-latest` = Mistral Small 4) | 0.15 / 0.60 | [docs.mistral.ai/inference/pricing](https://docs.mistral.ai/inference/pricing) |
+| GLM-5.3-Flash (`zai-glm-5-3-flash`, on the Mistral key) | 0.15 / 0.50 | same as Mistral |
+| Mistral-5-Flash (`mistral-5-flash`) | 0.21 / 0.60 | same as Mistral |
+| Deepseek (`deepseek-chat`) | 0.30 / 1.20 | [api-docs.deepseek.com](https://api-docs.deepseek.com/quick_start/pricing): `deepseek-chat` is no longer listed, so the peak price of its successor `deepseek-flash` is used, the safe side |
+| Chat-Gpt (`gpt-4o`, off) | 2.50 / 10.00 | [developers.openai.com/api/docs/pricing](https://developers.openai.com/api/docs/pricing) |
+| Claude (`claude-sonnet-4-5`, off) | 3.00 / 15.00 | [platform.claude.com pricing](https://platform.claude.com/docs/en/about-claude/pricing): this model is **retired** on Anthropic's own API; switch to `claude-sonnet-4-6` (same price) before turning it on |
+| Gemini, Grok, Perplexity (off) | 0.30 / 2.50, 0.30 / 0.50, 3.00 / 15.00 | Not found on the official pages; **check before turning them on** |
+| Gemma-2, Compound-Beta (off) | unchanged | Shut down by Groq; can be deleted |
+
+**What each plan can cost us now (if every credit is spent):**
+
+| Plan | Price | Credits | Max AI cost | Minimum left for us |
+|---|---|---|---|---|
+| Free trial | $0 | 100,000 | $1 | −$1 per user |
+| Basic (monthly) | $20 | 1,000,000 | $10 | **+$10** |
+| Basic (yearly) | $200 | 12,000,000 | $120 | **+$80** |
+| Standard (monthly) | $40 | 3,000,000 | $30 | **+$10** |
+| Standard (yearly) | $400 | 36,000,000 | $360 | **+$40** (about $28 after card fees) |
+
+"Left for us" is before payment fees (about $0.90 on $20), hosting and tax. A user who doesn't spend every credit leaves more.
+
+For users, an average Groq message (about 5,800 tokens in, 560 out) went from about 700 credits to about 120. Qwen3 is a little dearer (about 165 → 225).
+
+**Leaks closed in the code** (`services/usageLimits.js`, tests in `e2e/tests/api-usage-limits.spec.js`):
+
+| # | Leak | Fix | Status |
+|---|---|---|---|
+| 1 | Every model was sent **all** models' earlier answers and the think notes. One call had 346,987 input tokens | Each model gets the prompts and only its own earlier answers (or the merged one), newest first, at most 3,000 tokens (`MAX_HISTORY_TOKENS`) | `done` |
+| 2 | Answers had no length limit (only Perplexity had one) | Every call, including think, merge and OpenAI web search, is limited to 4,096 tokens (`MAX_OUTPUT_TOKENS`) | `done` |
+| 9 | Groq allows 8,000 tokens per minute per model on our plan, and counts the history **plus** the answer limit. Longer requests were refused, and the app said "account out of credits" | History 3,000 + answer limit 4,096 fit under 8,000. A rate-limit error now says "the provider is busy, try again in a minute". Several big questions within one minute can still hit the limit: Groq's paid Dev tier raises it | `done` (Dev tier: `needs-user`) |
+| 3 | The balance check assumed 200 tokens in and 500 out (BILL-3) | It now counts the real prompt, files and history, and a full-length answer; pictures count 1,500 tokens instead of their file size | `done` |
+| 4 | Web search fees were not charged | A fee per search gets the same margin: $0.025 for OpenAI and xAI, $0.005 for the others (`WEB_SEARCH_FEE_USD` overrides). Groq publishes no search price | `done` |
+| 5 | Guests: no limit for all guests together, and long browser history | All guests together: 500 messages a day (`GUEST_TOTAL_DAILY_LIMIT`); history at most 3,000 tokens | `done` |
+| 6 | Fake sign-ups for free credits | Smaller trial (above). Email verification still needs the Gmail password (TODO-5) | `needs-user` |
+| 7 | Stopped answers are refunded, but the provider still charges us | Accepted for now | `todo` |
+| 8 | Two requests at the same moment can both pass the balance check | The charge never goes below zero, so the loss is at most one request | `todo` |
+
+**Guest cost:** at 500 messages a day, guests cost about $1–2 a day with normal answers. The worst case is about $21 a day: every guest picks Qwen3 and GPT-OSS-120B and gets full-length answers. Turning off "Guest allowed" for Qwen3 (admin → models) brings the worst case to about $5.
+
+**Waiting for your decision (`ask-first`):**
+1. **Plan prices.** AI Fiesta sells 100+ models for $12 a month. A Basic plan at $10 with 500,000 credits would still leave at least $5. Changing prices creates new Stripe prices.
+
+**Keep doing:** check the providers' prices every month and update them in the admin panel. When a price changes, the plans stay safe only if the credits rate and plan credits still follow the rule above.
 
 ---
 
@@ -373,6 +368,16 @@ Fact: **neither the original nor the current version had guest chat.** The origi
 - Removed: `API_ROUTES`, `HomePage`, the firebase import in settings, `webpack.config.js` (it pointed to a missing file), debug `console.log`s.
 - Left on purpose: `userSlice` (harmless, wired into the store) and the `"myadmin": "file:"` self-dependency (removing it needs a reinstall).
 
+### ADM-13: Deleting a user only hid them, so their email was stuck — `done` (2026-12-17)
+- Delete only set `softDeleted`. The user then got "No user found" on login, "This account is not available" with Google, and "email already exists" on sign-up.
+- Found live: on 2026-12-17 at 10:37–10:38 UTC four users were deleted from the admin panel, including user 1. User 1 was restored (30 conversations and credits were intact).
+- **Fix:** Delete now removes the user for good: account, chats, plans, payments and uploaded files. The email can sign up again.
+  - Credit usage records stay, for the usage totals.
+  - Refused (409) while the user has a paid Stripe subscription running, because Stripe would keep charging. Cancel it first.
+  - The admin popup says it can't be undone and shows the server's reason on failure.
+- Tests: `e2e/tests/api-admin.spec.js` (delete, then sign up again; Stripe user refused).
+- Users 2, 3, 4, 5, 9 and 12, hidden by the old delete, were removed for good on 2026-12-17 (none had a Stripe plan running).
+
 ---
 
 ## 8. Missing user features (the backend already supports them)
@@ -389,28 +394,41 @@ Fact: **neither the original nor the current version had guest chat.** The origi
 
 ---
 
-## 9. Stripe / payments — `ask-first`
+## 9. Stripe / payments — `done` on 2027-01-02 (STRIPE-7 open)
 
-What works today:
-- Monthly and yearly **subscriptions** through Stripe Checkout (redirect).
-- The success page activates the plan and adds credits once.
-- A webhook exists for renewals, updates and cancellations.
+**The rules**
+- One user, one plan, one Stripe subscription.
+- Every payment replaces the old plan credits with new ones. Referral and admin credits are kept (`User.planCredits` is the plan's part of `totalTokens`).
+- A yearly plan gives 12 months of credits at the start.
+- **Upgrade** (a higher charge): now. A new period starts, and the value of the unused credits comes off the bill in whole dollars. It goes by credits, not by days; otherwise someone could spend all credits and still get money back.
+- **Downgrade** (same billing period): at the next renewal. Yearly to monthly: only after the year ends.
+- **Cancel:** at the end of the paid period; can be undone until then.
+- A plan opens only the models linked to it (admin → Plans). A new model is in no plan until you add it.
 
-What is wrong or missing:
-
-| ID | Problem |
+| Plan | Models |
 |---|---|
-| STRIPE-1 | "Upgrade" creates a **second** subscription, so the user is billed twice |
-| STRIPE-2 | Stripe API `2025-03-31.basil` moved `current_period_end`, so plan end dates are wrong (always now + 30 days or 1 year) |
-| STRIPE-3 | No cancel-subscription button and no payment-history page (the backend routes exist) |
-| STRIPE-4 | Cancel takes effect immediately, although the code comment says "at period end" |
-| STRIPE-5 | `STRIPE_WEBHOOK_SECRET` is missing, so the webhook returns 500 |
-| STRIPE-6 | Every checkout syncs **all** plans with Stripe first (slow, many API calls) |
-| STRIPE-7 | No one-time credit packs (top-ups); subscriptions only |
+| Free | Groq, GPT-OSS-120B, Qwen3, Mistral |
+| Basic, Standard | the same 4, GLM-5.3-Flash, Mistral-5-Flash |
 
-**Decision needed from you:**
-- subscriptions only, credit packs only, or both;
-- test mode for the demo, or live.
+Deepseek is on, but in no plan.
+
+**Where:** `services/billing.js` (Stripe), `services/planCredits.js` (giving plans and credits), `services/planAccess.js` (who may use what).
+
+| ID | Problem | Fix |
+|---|---|---|
+| STRIPE-1 | "Upgrade" created a **second** subscription | `POST /purchase/change-plan` changes the running one; a second checkout is refused; extras are cancelled |
+| STRIPE-2 | Plan end dates were wrong with API `2025-03-31.basil` | The date comes from the paid invoice |
+| STRIPE-3 | No cancel button or payment history | Both are on the plans page, with "Manage card" (Stripe's page) |
+| STRIPE-4 | Cancel took effect immediately | It waits for the period end |
+| STRIPE-5 | No webhook, so renewals gave nothing | The app also asks Stripe itself once a period is over. The webhook is still needed for failed payments to show on time: `needs-user` (TODO-3) |
+| STRIPE-6 | Every checkout synced all plans | Only the chosen plan's price is checked |
+| STRIPE-7 | No one-time credit packs | `todo` |
+
+**Not handled:** a refund or a dispute made in the Stripe dashboard does not take credits back.
+
+**Live data changed on 2027-01-02** (`scripts/applyPlanRules.js`; old values in `d:\verimind-backup\plan-rules-*.json`): models and credits of all plans, and user 16: two duplicate Basic subscriptions cancelled, balance 4,100,000 → 3,000,000.
+
+**After the next deploy:** run `node scripts/applyPlanRules.js --credits-only --apply` once.
 
 ---
 

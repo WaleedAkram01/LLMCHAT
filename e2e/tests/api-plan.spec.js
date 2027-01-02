@@ -90,6 +90,22 @@ test("a paid plan wins over the trial when the user has both", async ({ request 
   expect(await modelNames(request, u.token)).toEqual(["MockGPT"]);
 });
 
+test("a plan of any type is limited to its linked models", async ({ request }) => {
+  await sql(`DELETE FROM "Subscription" WHERE name = 'E2E Linked Standard'`);
+  const [plan] = await sql(
+    `INSERT INTO "Subscription" (name, description, tokens, "planType", "priceMonthly", "renewalType", "updatedAt")
+     VALUES ('E2E Linked Standard', 'Two models', 1000, 'STANDARD', 9, 'MONTHLY', now()) RETURNING id`
+  );
+  await sql(
+    `INSERT INTO "SubscriptionAiModel" ("subscriptionId", "aiModelId")
+     SELECT $1, id FROM "AiModel" WHERE name IN ('MockGPT', 'MockClaude')`,
+    [plan.id]
+  );
+  const u = await makeUser(request, "linkedstd@e2e.test", [{ planId: plan.id, expiresAt: inDays(30) }]);
+  expect((await modelNames(request, u.token)).sort()).toEqual(["MockClaude", "MockGPT"]);
+  expect((await chat(request, u.token, u.id, "hi", { models: ["MockGemini"] })).status()).toBe(403);
+});
+
 test("a BASIC plan with no linked models allows every enabled model", async ({ request }) => {
   const [empty] = await sql(
     `INSERT INTO "Subscription" (name, description, tokens, "planType", "priceMonthly", "renewalType", "updatedAt")

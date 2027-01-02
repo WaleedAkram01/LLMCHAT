@@ -26,6 +26,10 @@ model User {
   referralCount          Int           @default(0)
   tokensEarned           Int           @default(0)
   totalTokens            Float         @default(0.0)
+  // The part of totalTokens that came from the current plan. It is replaced
+  // on every renewal or plan change; the rest (referral and admin credits)
+  // is kept. Spent before the rest.
+  planCredits            Float         @default(0.0)
   stripeCustomerId       String?
   googleId               String?       @unique
   profilePicture         String?
@@ -88,6 +92,10 @@ model UserSubscription {
   renewalType              RenewalType?
   transactions             Transaction[]
   currentPeriodEnd         DateTime?
+  // The user cancelled: the plan runs until currentPeriodEnd
+  cancelAtPeriodEnd        Boolean       @default(false)
+  // A cheaper plan that starts at the next renewal
+  pendingSubscriptionId    Int?
   subscription             Subscription  @relation(fields: [subscriptionId], references: [id])
   user                     User          @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -98,7 +106,9 @@ model Transaction {
   id                 Int              @id @default(autoincrement())
   userId             Int
   userSubscriptionId Int
-  paymentIntentId    String
+  // Stripe invoice id (older rows: checkout session id). Unique, so one
+  // payment can never give its credits twice.
+  paymentIntentId    String           @unique
   amount             Int
   status             String
   subscriptionName   String
@@ -187,6 +197,8 @@ model ModelUsageRecord {
   outputCost    Float    @default(0.0)
   totalCost     Float    @default(0.0)
   tokensCharged Float
+  // How much of tokensCharged came out of the plan credits
+  planCreditsCharged Float @default(0.0)
   createdAt     DateTime @default(now())
   aiModel       AiModel  @relation(fields: [aiModelId], references: [id], onDelete: Cascade)
   chat          Chat?    @relation(fields: [chatId], references: [id], onDelete: SetNull)

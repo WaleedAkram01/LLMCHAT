@@ -8,6 +8,8 @@ import {
   sendPasswordResetEmail,
 } from "../services/emailService.js";
 import crypto from "crypto";
+import { getPlanAccess } from "../services/planAccess.js";
+import { grantTrial } from "../services/planCredits.js";
 import { generateReferralCode } from "../utils/referralUtils.js";
 import { db } from "../config/firebase.js";
 import admin from "firebase-admin";
@@ -49,54 +51,33 @@ const generateToken = (userId) => {
     expiresIn: "30d",
   });
 };
-const assignTrialSubscription = async (userId) => {
-  const trialSubscription = await prisma.subscription.findFirst({
-    where: { isTrialPlan: true },
-  });
 
-  if (!trialSubscription) return null;
-
-  // Check if user already has this subscription
-  const existingUserSubscription = await prisma.userSubscription.findUnique({
-    where: {
-      userId_subscriptionId: {
-        userId: userId,
-        subscriptionId: trialSubscription.id,
-      },
+// The plan part of a login answer
+const describePlan = (userSubscription) => {
+  const plan = userSubscription?.subscription;
+  const end = userSubscription?.currentPeriodEnd ?? userSubscription?.expiresAt;
+  return {
+    subscription: plan
+      ? {
+          id: userSubscription.id,
+          name: plan.name,
+          isTrial: plan.isTrialPlan,
+          tokens: plan.tokens,
+          expiresAt: end,
+          renewalType: userSubscription.renewalType,
+          active: userSubscription.active,
+          planType: plan.planType,
+        }
+      : null,
+    subscriptionStatus: {
+      hasActiveSubscription: !!plan,
+      isTrialActive: !!plan?.isTrialPlan,
+      daysRemaining: end
+        ? Math.max(Math.ceil((new Date(end) - new Date()) / (1000 * 60 * 60 * 24)), 0)
+        : null,
+      isValid: !!plan,
     },
-  });
-
-  if (existingUserSubscription) return existingUserSubscription;
-
-  // Calculate expiration date
-  const expiresAt = new Date();
-  expiresAt.setDate(
-    expiresAt.getDate() + (trialSubscription.durationDays || 7),
-  );
-
-  // Create user subscription
-  const newSubscription = await prisma.userSubscription.create({
-    data: {
-      userId: userId,
-      subscriptionId: trialSubscription.id,
-      active: true,
-      renewalType: "NONE",
-      expiresAt,
-    },
-    include: {
-      subscription: true,
-    },
-  });
-
-  // Update user's total tokens
-  await prisma.user.update({
-    where: { id: userId },
-    data: {
-      totalTokens: { increment: trialSubscription.tokens },
-    },
-  });
-
-  return newSubscription;
+  };
 };
 
 // Email verification. Off until EMAIL_USER / EMAIL_PASSWORD can really send
@@ -218,7 +199,7 @@ export const googleLogin = async (req, res) => {
       });
 
       // Assign trial subscription for new users
-      await assignTrialSubscription(user.id);
+      await grantTrial(user.id);
     } else {
       // Update existing user's Google ID if not set
       if (!user.googleId) {
@@ -244,45 +225,7 @@ export const googleLogin = async (req, res) => {
     // Generate JWT token
     const token = generateToken(user.id);
 
-    // Get active subscription with details
-    const activeSubscription = await prisma.userSubscription.findFirst({
-      where: {
-        userId: user.id,
-        active: true,
-        OR: [{ expiresAt: { gt: new Date() } }, { expiresAt: null }],
-      },
-      include: {
-        subscription: true,
-      },
-      orderBy: {
-        expiresAt: "asc",
-      },
-    });
-
-    let subscriptionData = null;
-    let isTrialActive = false;
-
-    if (activeSubscription) {
-      subscriptionData = {
-        id: activeSubscription.id,
-        name: activeSubscription.subscription.name,
-        isTrial: activeSubscription.subscription.isTrialPlan,
-        tokens: activeSubscription.subscription.tokens,
-        expiresAt: activeSubscription.expiresAt,
-        renewalType: activeSubscription.renewalType,
-        active: activeSubscription.active,
-        planType: activeSubscription.subscription.planType,
-      };
-      isTrialActive = activeSubscription.subscription.isTrialPlan;
-    }
-
-    // Calculate days remaining
-    let daysRemaining = null;
-    if (subscriptionData?.expiresAt) {
-      const now = new Date();
-      const expiryDate = new Date(subscriptionData.expiresAt);
-      daysRemaining = Math.ceil((expiryDate - now) / (1000 * 60 * 60 * 24));
-    }
+    const { userSubscription } = await getPlanAccess(prisma, user.id);
 
     // Refresh user data to get updated tokens
     const updatedUser = await prisma.user.findUnique({
@@ -307,17 +250,7 @@ export const googleLogin = async (req, res) => {
         tokensEarned: updatedUser.tokensEarned,
         profilePicture: updatedUser.profilePicture,
       },
-      subscription: subscriptionData,
-      subscriptionStatus: {
-        hasActiveSubscription: !!subscriptionData,
-        isTrialActive,
-        daysRemaining,
-        isValid: subscriptionData
-          ? subscriptionData.expiresAt
-            ? new Date(subscriptionData.expiresAt) > new Date()
-            : true
-          : false,
-      },
+      ...describePlan(userSubscription),
     });
   } catch (error) {
     logger.error("Google login error:", error);
@@ -432,7 +365,7 @@ export const register = async (req, res) => {
     }
 
     // No verification: the account is ready now
-    await assignTrialSubscription(user.id);
+    await grantTrial(user.id);
     const referralBonus = await applyReferralRewards(user);
     user = await prisma.user.findUnique({ where: { id: user.id } });
 
@@ -529,104 +462,13 @@ export const login = async (req, res) => {
     // Generate JWT token
     const token = generateToken(user.id);
 
-    // Get active subscription with subscription details
-    const activeSubscription = await prisma.userSubscription.findFirst({
-      where: {
-        userId: user.id,
-        active: true,
-        OR: [{ expiresAt: { gt: new Date() } }, { expiresAt: null }],
-      },
-      include: {
-        subscription: true,
-      },
-      orderBy: {
-        expiresAt: "asc", // Get the earliest expiring subscription first
-      },
+    // Accounts from before the free trial existed get it on their next login
+    const { userSubscription: running } = await getPlanAccess(prisma, user.id);
+    const userSubscription = running ?? (await grantTrial(user.id));
+    const fresh = await prisma.user.findUnique({
+      where: { id: user.id },
+      select: { totalTokens: true, tokensEarned: true },
     });
-
-    let subscriptionData = null;
-    let isTrialActive = false;
-
-    if (!activeSubscription) {
-      // Find trial subscription
-      const trialSubscription = await prisma.subscription.findFirst({
-        where: {
-          isTrialPlan: true,
-        },
-      });
-
-      if (trialSubscription) {
-        // Check if user already had this trial before
-        const existingTrialSub = await prisma.userSubscription.findFirst({
-          where: {
-            userId: user.id,
-            subscriptionId: trialSubscription.id,
-          },
-        });
-
-        if (!existingTrialSub) {
-          // Calculate expiration date (trial duration in days)
-          const expiresAt = new Date();
-          expiresAt.setDate(
-            expiresAt.getDate() + (trialSubscription.durationDays || 7),
-          );
-
-          // Assign trial subscription
-          const newSubscription = await prisma.userSubscription.create({
-            data: {
-              userId: user.id,
-              subscriptionId: trialSubscription.id,
-              active: true,
-              renewalType: "NONE",
-              expiresAt,
-            },
-            include: {
-              subscription: true,
-            },
-          });
-
-          // Update user's total tokens
-          const newTotalTokens =
-            (user.totalTokens || 0) + trialSubscription.tokens;
-          await prisma.user.update({
-            where: { id: user.id },
-            data: { totalTokens: newTotalTokens },
-          });
-
-          subscriptionData = {
-            id: newSubscription.id,
-            name: newSubscription.subscription.name,
-            isTrial: newSubscription.subscription.isTrialPlan,
-            tokens: newSubscription.subscription.tokens,
-            expiresAt: newSubscription.expiresAt,
-            renewalType: newSubscription.renewalType,
-            active: newSubscription.active,
-            planType: newSubscription.subscription.planType,
-          };
-          isTrialActive = true;
-        }
-      }
-    } else {
-      subscriptionData = {
-        id: activeSubscription.id,
-        name: activeSubscription.subscription.name,
-        isTrial: activeSubscription.subscription.isTrialPlan,
-        tokens: activeSubscription.subscription.tokens,
-        expiresAt: activeSubscription.expiresAt,
-        renewalType: activeSubscription.renewalType,
-        active: activeSubscription.active,
-        planType: activeSubscription.subscription.planType,
-      };
-      isTrialActive = activeSubscription.subscription.isTrialPlan;
-    }
-
-    // Calculate days remaining if there's an expiration date
-    let daysRemaining = null;
-    if (subscriptionData?.expiresAt) {
-      const now = new Date();
-      const expiryDate = new Date(subscriptionData.expiresAt);
-      daysRemaining = Math.ceil((expiryDate - now) / (1000 * 60 * 60 * 24));
-    }
 
     // Send response with token and user info
     res.status(200).json({
@@ -637,20 +479,10 @@ export const login = async (req, res) => {
         name: user.name,
         email: user.email,
         emailVerified: user.emailVerified,
-        totalTokens: user.totalTokens,
-        tokensEarned: user.tokensEarned,
+        totalTokens: fresh.totalTokens,
+        tokensEarned: fresh.tokensEarned,
       },
-      subscription: subscriptionData,
-      subscriptionStatus: {
-        hasActiveSubscription: !!subscriptionData,
-        isTrialActive,
-        daysRemaining,
-        isValid: subscriptionData
-          ? subscriptionData.expiresAt
-            ? new Date(subscriptionData.expiresAt) > new Date()
-            : true
-          : false,
-      },
+      ...describePlan(userSubscription),
     });
   } catch (error) {
     logger.error("Login error:", error);
@@ -722,7 +554,7 @@ export const verifyEmail = async (req, res) => {
     });
 
     // The account is real now: free trial and referral credits
-    await assignTrialSubscription(user.id);
+    await grantTrial(user.id);
     const referralBonus = await applyReferralRewards(user);
     const fresh = await prisma.user.findUnique({ where: { id: user.id } });
 

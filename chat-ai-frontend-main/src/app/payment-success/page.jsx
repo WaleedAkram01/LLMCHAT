@@ -27,9 +27,9 @@ function PaymentSuccessPageContent() {
           }).unwrap();
 
           toast.success(
-            `Subscription successful! Added ${
-              result.data?.tokensAdded || ""
-            } credits.`
+            result.data?.tokensAdded
+              ? `${result.data.subscriptionName} is active with ${result.data.tokensAdded.toLocaleString("en-US")} credits.`
+              : "Your plan is active."
           );
 
           // Redirect to chat after successful subscription

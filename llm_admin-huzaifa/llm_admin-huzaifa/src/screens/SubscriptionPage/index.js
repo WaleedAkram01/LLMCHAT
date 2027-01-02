@@ -11,13 +11,13 @@ const fmt = (n) => Number(n || 0).toLocaleString();
 
 const TYPE_INFO = {
   TRIAL: "Free plan every new user gets once",
-  BASIC: "Paid plan, only the models you pick",
-  STANDARD: "Paid plan, every model that is on",
+  BASIC: "Paid plan",
+  STANDARD: "Paid plan",
 };
 
 function PlanCard({ plan, onEdit, onDelete }) {
   const free = !plan.priceMonthly && !plan.priceYearly;
-  const limited = plan.planType === "BASIC" && plan.aiModels.length > 0;
+  const limited = plan.aiModels.length > 0;
   return (
     <div className="bg-white rounded-lg border border-gray-200 p-5 flex flex-col">
       <div className="flex items-start justify-between">
@@ -64,6 +64,8 @@ function PlanCard({ plan, onEdit, onDelete }) {
       <ul className="mt-4 space-y-2 text-sm text-gray-700 flex-1">
         <li className="flex items-center gap-2">
           <FiCheck className="text-gray-400" /> {fmt(plan.tokens)} credits
+          {plan.isTrialPlan ? "" : " a month"}
+          {plan.priceYearly ? ` (${fmt(plan.tokens * 12)} on yearly)` : ""}
         </li>
         <li className="flex items-center gap-2">
           <FiCheck className="text-gray-400" /> Lasts {plan.durationDays || 30} days
@@ -74,7 +76,7 @@ function PlanCard({ plan, onEdit, onDelete }) {
         </li>
         {plan.carryOverTokens && (
           <li className="flex items-center gap-2">
-            <FiCheck className="text-gray-400" /> Unused credits carry over
+            <FiCheck className="text-gray-400" /> Unused credits are kept at renewal
           </li>
         )}
       </ul>
@@ -123,7 +125,7 @@ function PlanForm({ plan, models, onClose, onSaved }) {
       tokens: v.tokens,
       durationDays: v.durationDays,
       renewalType: trial ? "NONE" : plan?.renewalType && plan.renewalType !== "NONE" ? plan.renewalType : "MONTHLY",
-      aiModelIds: v.planType === "BASIC" ? v.aiModelIds : [],
+      aiModelIds: v.aiModelIds || [],
       carryOverTokens: v.carryOverTokens,
       isVisible: v.isVisible,
     };
@@ -180,7 +182,11 @@ function PlanForm({ plan, models, onClose, onSaved }) {
         )}
 
         <div className="grid grid-cols-2 gap-4">
-          <Form.Item name="tokens" label="Credits" rules={[{ required: true, message: "Enter credits" }]}>
+          <Form.Item
+            name="tokens"
+            label="Credits"
+            extra={planType === "TRIAL" ? undefined : "Per month. A yearly plan gets 12 times this at the start."}
+            rules={[{ required: true, message: "Enter credits" }]}>
             <InputNumber min={1} step={1000} className="w-full" />
           </Form.Item>
           <Form.Item name="durationDays" label="Lasts (days)" rules={[{ required: true, message: "Enter days" }]}>
@@ -188,21 +194,23 @@ function PlanForm({ plan, models, onClose, onSaved }) {
           </Form.Item>
         </div>
 
-        {planType === "BASIC" && (
-          <Form.Item name="aiModelIds" label="Models in this plan" extra="Leave empty to allow every model">
-            <Select
-              mode="multiple"
-              placeholder="Pick models"
-              options={models.map((m) => ({ value: m.id, label: m.name }))}
-            />
-          </Form.Item>
-        )}
+        <Form.Item
+          name="aiModelIds"
+          label="Models in this plan"
+          extra="Leave empty to allow every model that is on. A model you add later must be picked here too."
+        >
+          <Select
+            mode="multiple"
+            placeholder="Pick models"
+            options={models.map((m) => ({ value: m.id, label: m.name }))}
+          />
+        </Form.Item>
 
         <div className="flex gap-8">
           <Form.Item name="isVisible" label="Show to users" valuePropName="checked">
             <Switch />
           </Form.Item>
-          <Form.Item name="carryOverTokens" label="Unused credits carry over" valuePropName="checked">
+          <Form.Item name="carryOverTokens" label="Keep unused credits at renewal" valuePropName="checked">
             <Switch />
           </Form.Item>
         </div>

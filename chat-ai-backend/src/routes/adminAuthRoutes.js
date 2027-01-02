@@ -24,7 +24,7 @@ router.put(
   changeAdminPass
 );
 router.get("/get-users", admin, UsersController.getAllUsers);
-router.delete("/user/:userId", admin, UsersController.softDeleteUser);
+router.delete("/user/:userId", admin, UsersController.deleteUser);
 router.get("/settings", admin, getSettings);
 router.get("/dashboard", admin, getDashboard);
 router.get("/user/:userId/usage", admin, getUserUsage);

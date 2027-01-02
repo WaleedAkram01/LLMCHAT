@@ -1,5 +1,6 @@
 import { createOpenAIClient } from "../utils/client.js";
 import logger from "../utils/logger.js";
+import { MAX_OUTPUT_TOKENS } from "./usageLimits.js";
 
 // Normalises token usage across OpenAI chat, OpenAI responses and Gemini APIs
 const readUsage = (usage) => {
@@ -317,6 +318,10 @@ class OpenAIService {
         model,
         messages: messages,
       };
+      // Every answer has a length limit, so one call can't cost without end.
+      // OpenAI's newer models accept only max_completion_tokens.
+      if (isChatGPT) apiParams.max_completion_tokens = MAX_OUTPUT_TOKENS;
+      else apiParams.max_tokens = MAX_OUTPUT_TOKENS;
 
       // Handle web search parameters for different models
       if (isWebSearch) {
@@ -341,6 +346,7 @@ class OpenAIService {
               tools: [{ type: "web_search_preview" }],
               tool_choice: { type: "web_search_preview" },
               input: inputText,
+              max_output_tokens: MAX_OUTPUT_TOKENS,
             });
             providerUsage = readUsage(webSearchResponse.usage);
 
@@ -399,6 +405,7 @@ class OpenAIService {
               await clientInstance.chat.completions.create({
                 model: model,
                 messages: messages,
+                max_completion_tokens: MAX_OUTPUT_TOKENS,
               });
             responseContent =
               contentText(fallbackCompletion.choices[0]?.message?.content);
@@ -860,6 +867,7 @@ Give a focused analysis for each section above. Keep the whole analysis under 25
         const completion = await clientInstance.chat.completions.create({
           model: thinkingModel.model,
           messages: messages,
+          max_tokens: MAX_OUTPUT_TOKENS,
         });
 
         const thinking = contentText(completion.choices[0]?.message?.content);

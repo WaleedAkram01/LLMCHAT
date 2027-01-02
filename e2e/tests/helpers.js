@@ -53,3 +53,12 @@ export async function sql(text, params = []) {
 
 export const balanceOf = async (userId) =>
   Number((await sql(`SELECT "totalTokens" FROM "User" WHERE id = $1`, [userId]))[0].totalTokens);
+
+// A new model is in no plan until an admin adds it; tests that chat with one
+// put it in the free trial
+export const addToTrial = (modelId) =>
+  sql(
+    `INSERT INTO "SubscriptionAiModel" ("subscriptionId", "aiModelId")
+     SELECT id, $1 FROM "Subscription" WHERE "isTrialPlan" ON CONFLICT DO NOTHING`,
+    [modelId]
+  );

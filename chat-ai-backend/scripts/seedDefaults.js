@@ -6,12 +6,15 @@
 import "../src/config/env.js";
 import prisma from "../src/config/prisma.js";
 
-const DEFAULT_CREDITS_PER_DOLLAR = 100;
+// With margin 2, 100,000 credits stand for $1 of real AI cost, so a plan
+// can never cost more than its credits ÷ 100,000 dollars (PROJECT_AUDIT BILL-6)
+const DEFAULT_CREDITS_PER_DOLLAR = 50000;
+const TRIAL_MODELS = 4;
 const TRIAL = {
   name: "Free Trial",
   description: "Free credits to try the app",
-  tokens: 1000,
-  durationDays: 7,
+  tokens: 100000,
+  durationDays: 30,
 };
 
 try {
@@ -29,8 +32,11 @@ try {
   if (trial) {
     console.log(`Trial plan: ok ("${trial.name}", ${trial.tokens} credits, ${trial.durationDays ?? "-"} days)`);
   } else {
+    // The first few enabled models. The admin panel can change them.
     const models = await prisma.aiModel.findMany({
       where: { isAvailable: true },
+      orderBy: { id: "asc" },
+      take: TRIAL_MODELS,
       select: { id: true },
     });
     await prisma.subscription.create({

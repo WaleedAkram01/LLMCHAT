@@ -19,6 +19,7 @@ npm run report        # open the last HTML report
 |---|---|---|
 | Embedded PostgreSQL | 54329 | Fresh database each run, built with `prisma migrate deploy` |
 | Mock LLM server | 4010 | OpenAI-compatible; echoes prompts so tests can check exactly what reached the model |
+| Mock Stripe server | 4011 | In memory; buys, renews, declines cards (`infra/mockStripe.js`) |
 | Backend | 5055 | Real `server.js`; every secret from `.env` is overridden with a test value |
 | Frontend | 3055 | `next dev` pointed at the test backend |
 
@@ -55,8 +56,10 @@ Last full run, 2026-12-12: 95 API tests passed (1 skipped, it needs the frontend
 - **`api-stripe-webhook.spec.js`**:
   - webhook signature check
   - a payment is credited only once, even when the same event arrives again or several times at the same moment
-  - tokens are added only on subscription renewals
-  - cancellation deactivates the plan
+  - a renewal replaces the old plan credits; a failed one gives nothing
+  - when a subscription ends, the plan and its credits end
+- **`api-plan-change.spec.js`**: buying, upgrades, downgrades, yearly plans, cancel and resume, refused cards, renewals without a webhook
+- **`ui-billing.spec.js`** runs in the browser: the plans page from first purchase to cancel
 - **`api-stop.spec.js`**:
   - a stopped prompt stays, its answer is dropped and refunded
   - Stop doesn't wait for the model, and works even if it arrives before the message

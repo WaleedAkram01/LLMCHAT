@@ -20,7 +20,24 @@ router.post(
   selfOnly,
   purchaseController.completeSubscriptionPurchase
 );
+// Plan changes for a user who already pays
+router.post(
+  "/change-plan/preview",
+  protect,
+  validate(schemas.checkoutSession),
+  selfOnly,
+  purchaseController.previewPlanChange
+);
+router.post(
+  "/change-plan",
+  protect,
+  validate(schemas.checkoutSession),
+  selfOnly,
+  purchaseController.changePlan
+);
 router.post("/cancel-subscription", protect, selfOnly, purchaseController.cancelSubscription);
+router.post("/resume-subscription", protect, selfOnly, purchaseController.resumeSubscription);
+router.post("/billing-portal", protect, selfOnly, purchaseController.openBillingPortal);
 router.get(
   "/payment-history/:userId",
   protect,

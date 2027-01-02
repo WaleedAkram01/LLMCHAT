@@ -2,6 +2,7 @@
 import { test, expect } from "@playwright/test";
 import { MOCK_LLM_URL, MODELS } from "../infra/config.js";
 import {
+  addToTrial,
   api,
   bearer,
   chat,
@@ -376,6 +377,7 @@ test.describe("API keys at rest", () => {
     expect(model.key).toBe("••••7777");
 
     await clearMockRequests();
+    await addToTrial(model.id);
     const res = await request.post(api("ai/chat"), {
       headers: bearer(alice.token),
       data: { content: "encrypted key check", models: ["MockEncrypted"], userId: ids.alice },

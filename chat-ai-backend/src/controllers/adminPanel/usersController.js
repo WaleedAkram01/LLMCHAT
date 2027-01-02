@@ -1,6 +1,9 @@
 // Shared client: retries when a sleeping Neon database wakes up
 import prisma from "../../config/prisma.js";
+import fs from "fs";
+import path from "path";
 import logger from "../../utils/logger.js";
+import { uploadsDir } from "../../routes/uploadRoutes.js";
 
 
 class UsersController {
@@ -67,11 +70,26 @@ class UsersController {
       });
     }
   }
-  async softDeleteUser(req, res) {
+  // Deletes the user for good: the account, chats, plans, payments and
+  // uploaded files. The email can then be used to sign up again.
+  // Kept: credit usage records (ModelUsageRecord keeps the user's id) for
+  // the usage totals. Users they referred stay, without the link.
+  // Refused while a paid Stripe subscription is running, because Stripe
+  // would keep charging a user who no longer exists.
+  async deleteUser(req, res) {
     try {
-      const { userId } = req.params;
+      const userId = parseInt(req.params.userId);
       const user = await prisma.user.findUnique({
-        where: { id: parseInt(userId) },
+        where: { id: userId },
+        include: {
+          subscriptions: {
+            where: {
+              stripeSubscriptionId: { not: null },
+              stripeSubscriptionStatus: { in: ["active", "trialing", "past_due"] },
+            },
+            select: { id: true },
+          },
+        },
       });
       if (!user) {
         return res.status(404).json({
@@ -85,22 +103,38 @@ class UsersController {
           message: "Cannot delete admin users",
         });
       }
-      await prisma.user.update({
-        where: { id: parseInt(userId) },
-        data: {
-          softDeleted: true,
-          deletedAt: new Date(),
-        },
-      });
+      if (user.subscriptions.length > 0) {
+        return res.status(409).json({
+          success: false,
+          message: "This user has a paid plan running in Stripe. Cancel it first, then delete the user.",
+        });
+      }
+
+      await prisma.user.delete({ where: { id: userId } });
+
+      // Their uploaded files are named "<userId>_..."
+      let filesRemoved = 0;
+      try {
+        for (const name of fs.readdirSync(uploadsDir)) {
+          if (name.startsWith(`${userId}_`)) {
+            fs.rmSync(path.join(uploadsDir, name), { force: true });
+            filesRemoved++;
+          }
+        }
+      } catch (fileError) {
+        logger.warn(`Could not remove uploads of user ${userId}: ${fileError.message}`);
+      }
+
+      logger.info(`Admin deleted user ${userId} (${filesRemoved} uploaded files removed)`);
       return res.status(200).json({
         success: true,
-        message: "User deleted successfully",
+        message: "User deleted",
       });
     } catch (error) {
+      logger.error("Failed to delete user:", error);
       return res.status(500).json({
         success: false,
         message: "Failed to delete user",
-        error: error.message,
       });
     }
   }

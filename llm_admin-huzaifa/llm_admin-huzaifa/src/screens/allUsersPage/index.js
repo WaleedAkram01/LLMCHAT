@@ -68,15 +68,16 @@ const AllUsers = () => {
     confirm({
       title: `Delete ${user.name}?`,
       icon: <ExclamationCircleOutlined />,
-      okText: "Delete",
+      content: "The account, its chats, plans and payments are removed for good. This can't be undone. The email can be used to sign up again.",
+      okText: "Delete for good",
       okType: "danger",
       async onOk() {
         try {
           await axios.delete(`${BASE_URL}admin/user/${user.id}`, authHeaders());
           message.success("User deleted");
           fetchUsers();
-        } catch {
-          message.error("Failed to delete user");
+        } catch (error) {
+          message.error(error.response?.data?.message || "Failed to delete user");
         }
       },
     });

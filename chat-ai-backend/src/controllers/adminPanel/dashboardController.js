@@ -118,13 +118,15 @@ export async function adjustCredits(req, res) {
     if (!user) return res.status(404).json({ status: false, message: "User not found" });
 
     const { amount } = req.body;
-    // Never below zero
-    const newBalance = Math.max(user.totalTokens + amount, 0);
-    const updated = await prisma.user.update({
-      where: { id: user.id },
-      data: { totalTokens: newBalance },
-      select: { id: true, totalTokens: true },
-    });
+    // Never below zero. Given credits are not plan credits, so they survive a
+    // renewal. Done in one query, so a chat charged at the same moment counts.
+    const [updated] = await prisma.$queryRaw`
+      UPDATE "User"
+         SET "totalTokens" = GREATEST("totalTokens" + ${amount}::float, 0),
+             "planCredits" = LEAST("planCredits", GREATEST("totalTokens" + ${amount}::float, 0)),
+             "updatedAt" = NOW()
+       WHERE id = ${user.id}
+      RETURNING id, "totalTokens"`;
     logger.info(
       `Admin ${req.user.id} changed credits of user ${user.id} by ${amount} (now ${updated.totalTokens})`
     );

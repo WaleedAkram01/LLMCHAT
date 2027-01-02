@@ -75,6 +75,7 @@ export async function seed(databaseUrl) {
             ? {}
             : {
                 totalTokens: trialPlan.tokens,
+                planCredits: trialPlan.tokens,
                 subscriptions: {
                   create: {
                     subscriptionId: trialPlan.id,

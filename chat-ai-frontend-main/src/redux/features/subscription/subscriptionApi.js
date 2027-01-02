@@ -1,5 +1,13 @@
 import { apiSlice } from "../apiSlice";
 
+// A new plan changes the balance, the model list and the profile too
+const planChanged = (result, error, { userId }) => [
+  "Subscriptions",
+  "ActiveSubscription",
+  "Profile",
+  { type: "Tokens", id: userId },
+];
+
 export const subscriptionApi = apiSlice.injectEndpoints({
   endpoints: (builder) => ({
     getSubscriptions: builder.query({
@@ -46,20 +54,42 @@ export const subscriptionApi = apiSlice.injectEndpoints({
         method: "POST",
         body: { userId, sessionId },
       }),
-      invalidatesTags: (result, error, { userId }) => [
-        "Subscriptions",
-        "ActiveSubscription",
-        { type: "Tokens", id: userId },
-      ],
+      invalidatesTags: planChanged,
     }),
 
+    // What a plan change costs, before the user agrees to it
+    previewPlanChange: builder.mutation({
+      query: (body) => ({ url: "purchase/change-plan/preview", method: "POST", body }),
+      transformResponse: (response) => response.data,
+    }),
+    changePlan: builder.mutation({
+      query: (body) => ({ url: "purchase/change-plan", method: "POST", body }),
+      invalidatesTags: planChanged,
+    }),
     cancelSubscription: builder.mutation({
-      query: ({ userId, subscriptionId }) => ({
+      query: ({ userId }) => ({
         url: "purchase/cancel-subscription",
         method: "POST",
-        body: { userId, subscriptionId },
+        body: { userId },
       }),
-      invalidatesTags: ["Subscriptions", "ActiveSubscription"],
+      invalidatesTags: planChanged,
+    }),
+    resumeSubscription: builder.mutation({
+      query: ({ userId }) => ({
+        url: "purchase/resume-subscription",
+        method: "POST",
+        body: { userId },
+      }),
+      invalidatesTags: planChanged,
+    }),
+    // Stripe's page for the card and invoices
+    openBillingPortal: builder.mutation({
+      query: ({ userId }) => ({
+        url: "purchase/billing-portal",
+        method: "POST",
+        body: { userId },
+      }),
+      transformResponse: (response) => response.data,
     }),
 
     getPaymentHistory: builder.query({
@@ -70,8 +100,8 @@ export const subscriptionApi = apiSlice.injectEndpoints({
         }
         throw new Error("Failed to fetch payment history");
       },
+      providesTags: ["ActiveSubscription"],
     }),
-
   }),
 });
 
@@ -80,6 +110,10 @@ export const {
   useGetActiveSubscriptionQuery,
   useCreateSubscriptionSessionMutation,
   useCompleteSubscriptionMutation,
+  usePreviewPlanChangeMutation,
+  useChangePlanMutation,
   useCancelSubscriptionMutation,
+  useResumeSubscriptionMutation,
+  useOpenBillingPortalMutation,
   useGetPaymentHistoryQuery,
 } = subscriptionApi;

@@ -1,6 +1,8 @@
 import prisma from "../config/prisma.js";
 import messages from "../contants/messages.js";
 import stripeHelper from "../utils/stripeHelper.js";
+import { grantPlan, grantTrial } from "../services/planCredits.js";
+import { runningPaidPlan } from "../services/billing.js";
 import logger from "../utils/logger.js";
 
 // Public plan endpoints must never expose a model's provider API key.
@@ -509,50 +511,18 @@ class SubscriptionController {
         });
       }
 
-      // Check if user already has this subscription
-      const existingUserSubscription = await prisma.userSubscription.findUnique(
-        {
-          where: {
-            userId_subscriptionId: {
-              userId: parseInt(userId),
-              subscriptionId: trialSubscription.id,
-            },
-          },
-        }
-      );
-
-      if (existingUserSubscription) {
+      const userSubscription = await grantTrial(user.id);
+      if (!userSubscription) {
         return res.status(400).json({
           success: false,
-          message: "User already has a trial subscription",
+          message: "User already has a trial subscription or another active plan",
         });
       }
-
-      // Calculate expiration date (trial duration in days)
-      const expiresAt = new Date();
-      expiresAt.setDate(
-        expiresAt.getDate() + (trialSubscription.durationDays || 7)
-      );
-
-      // Create user subscription
-      const userSubscription = await prisma.userSubscription.create({
-        data: {
-          userId: parseInt(userId),
-          subscriptionId: trialSubscription.id,
-          active: true,
-          renewalType: "NONE",
-          expiresAt,
-        },
+      const { totalTokens: newTotalTokens } = await prisma.user.findUnique({
+        where: { id: user.id },
+        select: { totalTokens: true },
       });
-
-      // Update user's total tokens
-      const currentTokens = user.totalTokens || 0;
-      const newTotalTokens = currentTokens + trialSubscription.tokens;
-
-      await prisma.user.update({
-        where: { id: parseInt(userId) },
-        data: { totalTokens: newTotalTokens },
-      });
+      const { expiresAt } = userSubscription;
 
       return res.status(200).json({
         success: true,
@@ -627,6 +597,14 @@ class SubscriptionController {
         });
       }
 
+      // Stripe would keep charging for a plan the user no longer has
+      if (await runningPaidPlan(uid)) {
+        return res.status(409).json({
+          success: false,
+          message: "This user pays for a plan through Stripe. It must be cancelled and end before you can give another plan.",
+        });
+      }
+
       const expiresAt = new Date();
       expiresAt.setDate(expiresAt.getDate() + (subscription.durationDays || 30));
       const currentPeriodEnd = new Date(expiresAt);
@@ -634,50 +612,20 @@ class SubscriptionController {
         ? "NONE"
         : subscription.renewalType || "MONTHLY";
 
-      // All in one transaction. A manual grant always ADDS the plan's
-      // credits (it never replaces credits the user bought) and is recorded
-      // as a $0 "manual" transaction so it shows on the Sales page.
-      const userSubscription = await prisma.$transaction(async (tx) => {
-        const fields = {
-          active: true,
-          renewalType,
-          expiresAt,
-          currentPeriodEnd,
-          // For manual assignments, we don't have Stripe data
-          stripeSubscriptionId: null,
-          stripeSubscriptionStatus: null,
-        };
-        const userSub = await tx.userSubscription.upsert({
-          where: { userId_subscriptionId: { userId: uid, subscriptionId: sid } },
-          create: { userId: uid, subscriptionId: sid, ...fields },
-          update: fields,
-        });
-
-        await tx.user.update({
-          where: { id: uid },
-          data: { totalTokens: { increment: subscription.tokens } },
-        });
-
-        if (!subscription.isTrialPlan) {
-          await tx.userSubscription.updateMany({
-            where: { userId: uid, id: { not: userSub.id }, active: true },
-            data: { active: false },
-          });
-        }
-
-        await tx.transaction.create({
-          data: {
-            userId: uid,
-            userSubscriptionId: userSub.id,
-            paymentIntentId: `manual-by-admin-${req.user?.id ?? "unknown"}-${Date.now()}`,
-            amount: 0,
-            status: "manual",
-            subscriptionName: subscription.name,
-            tokens: subscription.tokens,
-            renewalType,
-          },
-        });
-        return userSub;
+      // Same rule as a bought plan: it replaces the old plan and its credits,
+      // and keeps referral and admin credits. Recorded as a $0 "manual"
+      // transaction so it shows on the Sales page.
+      const { userSubscription } = await grantPlan({
+        userId: uid,
+        plan: subscription,
+        renewalType,
+        credits: subscription.tokens,
+        payment: {
+          ref: `manual-by-admin-${req.user?.id ?? "unknown"}-${Date.now()}-${uid}`,
+          amount: 0,
+          status: "manual",
+        },
+        fields: { expiresAt, currentPeriodEnd },
       });
 
       // Get updated user data

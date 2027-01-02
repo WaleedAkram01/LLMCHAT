@@ -104,11 +104,16 @@ Known limits of the free hosting:
 - Every answer is charged from the real token usage that the provider reports:
   `credits = (input / 1M × input cost + output / 1M × output cost) × margin × credits per dollar`.
 - Before calling any model, the app checks that the balance covers an estimate. If it doesn't, the request is refused with "not enough credits".
-- Plans add credits:
-  - the free trial is given at sign-up;
-  - paid plans are bought through Stripe;
+- Plans give credits:
+  - the free trial is given once, at sign-up;
+  - paid plans are bought through Stripe. A yearly plan gives 12 months of credits at the start;
   - an admin can also assign a plan or adjust credits by hand.
-- **BASIC plans** can only use the models linked to them. Trial and **STANDARD** plans can use every enabled model.
+- A renewal or a new plan **replaces** the old plan's credits. Referral credits and credits given by an admin are kept. Plan credits are spent first.
+- A user has one plan at a time:
+  - an upgrade starts at once and costs less if plan credits are unused;
+  - a cheaper plan starts at the next renewal;
+  - a cancelled plan works until the end of the paid period.
+- A plan can only use the models linked to it in the admin panel. A plan with no linked models can use every enabled model.
 - **Guests:**
   - they need no account and pay nothing;
   - they can only use models marked "Guest" in the admin panel;

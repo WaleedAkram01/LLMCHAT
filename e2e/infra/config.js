@@ -11,6 +11,7 @@ export const STATE_DIR = path.resolve(here, "../.state");
 export const PORTS = {
   postgres: 54329,
   mockLLM: 4010,
+  mockStripe: 4011,
   backend: 5055,
   frontend: 3055,
 };
@@ -19,6 +20,7 @@ export const DATABASE_URL = `postgresql://postgres:postgres@127.0.0.1:${PORTS.po
 export const API_URL = `http://localhost:${PORTS.backend}/api/v1/`;
 export const FRONTEND_URL = `http://localhost:${PORTS.frontend}`;
 export const MOCK_LLM_URL = `http://127.0.0.1:${PORTS.mockLLM}/v1`;
+export const MOCK_STRIPE_URL = `http://127.0.0.1:${PORTS.mockStripe}`;
 export const JWT_SECRET = "e2e-jwt-secret";
 
 export const USERS = {
@@ -60,6 +62,7 @@ export const BACKEND_ENV = {
   GEMINI_API_KEY: "test-key",
   PERPLEXITY_API_KEY: "test-key",
   STRIPE_SECRET_KEY: "sk_test_e2e_dummy",
+  STRIPE_API_BASE: MOCK_STRIPE_URL,
   STRIPE_WEBHOOK_SECRET: "whsec_e2e_test_secret",
   KEY_ENCRYPTION_SECRET: "e2e-key-encryption-secret",
   EMAIL_HOST: "127.0.0.1",

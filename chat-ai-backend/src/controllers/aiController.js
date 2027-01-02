@@ -10,6 +10,16 @@ import logger from "../utils/logger.js";
 import { decryptSecret, encryptSecret } from "../utils/secretBox.js";
 import { checkPlanForChat, getPlanAccess } from "../services/planAccess.js";
 import { stopRequest, watchForStop } from "../services/stopRequests.js";
+import {
+  MAX_OUTPUT_TOKENS,
+  PROMPT_OVERHEAD_TOKENS,
+  THINK_NOTE_TOKENS,
+  estimateTokens,
+  fileTokens,
+  historyForModel,
+  historyTokens,
+  webSearchFeeUsd,
+} from "../services/usageLimits.js";
 
 // Provider API keys must never leave the server
 const toPublicModel = ({ key, ...model }) => ({
@@ -397,10 +407,15 @@ const merger = [
   // },
 ];
 
-// Rough per-call estimates used only for the pre-flight balance check.
-// Actual charges use the token usage reported by the provider (chargeUsage).
-const DEFAULT_INPUT_TOKENS = 200;
-const DEFAULT_OUTPUT_TOKENS = 500;
+// The balance check before a request estimates each call's input from the
+// real prompt, files and history, and assumes a full-length answer
+// (MAX_OUTPUT_TOKENS), so a user can't receive answers worth more than their
+// balance. Actual charges use the usage the provider reports (chargeUsage).
+// The think prompt and the merge instructions add about this many tokens:
+const THINK_PROMPT_TOKENS = 500;
+const MERGE_PROMPT_TOKENS = 600;
+// Pages a web search reads are counted as input by the provider
+const SEARCH_RESULT_TOKENS = 4000;
 const PERPLEXITY_CONFIG = {
   // MADE IT FOR WEB SEARCHING...
   apiKey: process.env.PERPLEXITY_API_KEY,
@@ -427,7 +442,9 @@ class AiController {
   }
 
   // -------------new
-  async calculateTokenCost(aiModelId, inputTokens, outputTokens) {
+  // extraUsd: a fixed provider fee for this call (a web search), in dollars.
+  // It gets the same margin as the tokens.
+  async calculateTokenCost(aiModelId, inputTokens, outputTokens, extraUsd = 0) {
     {
       const aiModel = await prisma.aiModel.findUnique({
         where: { id: aiModelId },
@@ -444,7 +461,8 @@ class AiController {
       const inputCost = (inputTokens / 1000000) * aiModel.inputCostPer1MTokens;
       const outputCost =
         (outputTokens / 1000000) * aiModel.outputCostPer1MTokens;
-      const totalCost = (inputCost + outputCost) * aiModel.marginMultiplier; // for deducation on customer side
+      const extraCost = Number(extraUsd) || 0;
+      const totalCost = (inputCost + outputCost + extraCost) * aiModel.marginMultiplier; // for deducation on customer side
       // const tokensCharged = Math.ceil(
       //   totalCost * tokenPricing.creditsPerDollar
       // );
@@ -453,6 +471,7 @@ class AiController {
       return {
         inputCost,
         outputCost,
+        extraCost,
         totalCost,
         tokensCharged,
       };
@@ -460,6 +479,7 @@ class AiController {
   }
 
   // Charges a user for one model call using the provider-reported usage.
+  // Plan credits are spent first, because they end with the plan.
   // The balance decrement and the usage record are written in one
   // transaction. The user row is locked, so concurrent charges queue up; the
   // balance never goes below zero (the provider call has already happened,
@@ -473,9 +493,11 @@ class AiController {
       const thisRequest = { chatId, id: { gt: lastUsageId } };
       const charged = await prisma.modelUsageRecord.aggregate({
         where: thisRequest,
-        _sum: { tokensCharged: true },
+        _sum: { tokensCharged: true, planCreditsCharged: true },
       });
       const refund = charged._sum.tokensCharged || 0;
+      // Goes back where it came from: plan credits and the rest
+      const planRefund = charged._sum.planCreditsCharged || 0;
       const prompt = userMessageId
         ? await prisma.message.findUnique({ where: { id: userMessageId } })
         : null;
@@ -491,7 +513,7 @@ class AiController {
             ]
           : []),
         ...(refund > 0
-          ? [prisma.user.update({ where: { id: userId }, data: { totalTokens: { increment: refund } } })]
+          ? [prisma.user.update({ where: { id: userId }, data: { totalTokens: { increment: refund }, planCredits: { increment: planRefund } } })]
           : []),
       ]);
       logger.info(`User ${userId} stopped chat ${chatId}: prompt kept, ${refund} credits refunded`);
@@ -500,21 +522,23 @@ class AiController {
     }
   }
 
-  async chargeUsage(userId, chatId, aiModelId, usage) {
+  async chargeUsage(userId, chatId, aiModelId, usage, extraUsd = 0) {
     const inputTokens = usage?.inputTokens ?? 0;
     const outputTokens = usage?.outputTokens ?? 0;
-    const cost = await this.calculateTokenCost(aiModelId, inputTokens, outputTokens);
+    const cost = await this.calculateTokenCost(aiModelId, inputTokens, outputTokens, extraUsd);
 
     const tokensCharged = await prisma.$transaction(async (tx) => {
       const [row] = await tx.$queryRaw`
         WITH old AS (
-          SELECT "totalTokens" FROM "User" WHERE id = ${userId} FOR UPDATE
+          SELECT "totalTokens", "planCredits" FROM "User" WHERE id = ${userId} FOR UPDATE
         )
         UPDATE "User" u
-           SET "totalTokens" = GREATEST(old."totalTokens" - ${cost.tokensCharged}, 0)
+           SET "totalTokens" = GREATEST(old."totalTokens" - ${cost.tokensCharged}, 0),
+               "planCredits" = GREATEST(old."planCredits" - ${cost.tokensCharged}, 0)
           FROM old
          WHERE u.id = ${userId}
-        RETURNING LEAST(GREATEST(old."totalTokens", 0), ${cost.tokensCharged}) AS charged`;
+        RETURNING LEAST(GREATEST(old."totalTokens", 0), ${cost.tokensCharged}) AS charged,
+                  LEAST(old."planCredits", ${cost.tokensCharged}) AS "fromPlan"`;
       const amount = Number(row?.charged ?? 0);
       await tx.modelUsageRecord.create({
         data: {
@@ -527,6 +551,7 @@ class AiController {
           outputCost: cost.outputCost,
           totalCost: cost.totalCost,
           tokensCharged: amount,
+          planCreditsCharged: Math.min(Number(row?.fromPlan ?? 0), amount),
         },
       });
       return amount;
@@ -539,13 +564,15 @@ class AiController {
   describeProviderError(error) {
     const status = error?.status || error?.response?.status;
     const text = String(error?.message || "").toLowerCase();
-    // Check the "out of credits" wording first: some providers send it with 401/403
+    // Rate limits first: Groq's "too large / per minute" message also links
+    // to its billing page, which must not read as "out of credits"
+    if (status === 413 || status === 429 || /rate limit|too many|too large|tokens per (minute|day)|requests per/.test(text))
+      return "the provider is busy right now (usage limit reached), please try again in a minute";
+    // Then the "out of credits" wording: some providers send it with 401/403
     if (status === 402 || /credit|quota|billing|insufficient|balance|spending limit/.test(text))
       return "the provider account is out of credits";
     if (status === 401 || status === 403 || /api key|unauthori[sz]ed|invalid.*key/.test(text))
       return "its API key is not valid";
-    if (status === 429 || /rate limit|too many/.test(text))
-      return "the provider is rate-limiting requests";
     if (/timeout|timed out|ETIMEDOUT|ECONNRESET|ENOTFOUND/i.test(text))
       return "the provider did not respond in time";
     return "the provider returned an error";
@@ -749,6 +776,7 @@ class AiController {
             // Nor are prompts the user stopped: they have no answer
             if (message.metadata?.stopped) return;
             conversationHistory.push({
+              chatId: chat.id,
               role: message.role,
               content: message.content,
               metadata: message.metadata,
@@ -908,6 +936,12 @@ class AiController {
       let responses = [];
       let totalTokensNeeded = 0;
 
+      // What each model is sent as history (its own earlier answers, newest
+      // first up to the limit), and the estimated size of a prompt.
+      const historyFor = (modelName) => historyForModel(conversationHistory, modelName);
+      const promptTokens = (text, attached = []) =>
+        estimateTokens(text) + fileTokens(attached) + PROMPT_OVERHEAD_TOKENS;
+
       // UPDATED: Multi-model thinking implementation
       let thinkingResults = {};
       let thinkingModelsUsed = [];
@@ -945,8 +979,8 @@ class AiController {
             if (thinkingModelRecord) {
               const thinkingCost = await this.calculateTokenCost(
                 thinkingModelRecord.id,
-                DEFAULT_INPUT_TOKENS,
-                DEFAULT_OUTPUT_TOKENS * 1.5 // Thinking might be more verbose
+                promptTokens(promptContent) + THINK_PROMPT_TOKENS,
+                MAX_OUTPUT_TOKENS
               );
               return {
                 model: thinkingModel,
@@ -975,7 +1009,11 @@ class AiController {
         // plus the answers now, before any provider call is made.
         const answerEstimates = await Promise.all(
           thinkRows.map((row) =>
-            this.calculateTokenCost(row.id, DEFAULT_INPUT_TOKENS, DEFAULT_OUTPUT_TOKENS)
+            this.calculateTokenCost(
+              row.id,
+              promptTokens(promptContent) + THINK_NOTE_TOKENS + historyTokens(historyFor(row.name)),
+              MAX_OUTPUT_TOKENS
+            )
           )
         );
         const thinkPlusAnswers =
@@ -1331,8 +1369,10 @@ class AiController {
         if (mergerModelRecord) {
           const mergerCost = await this.calculateTokenCost(
             mergerModelRecord.id,
-            DEFAULT_INPUT_TOKENS * responses.length,
-            DEFAULT_OUTPUT_TOKENS
+            promptTokens(promptContent) +
+              MERGE_PROMPT_TOKENS +
+              estimateTokens(responses.map((r) => r.response).join("\n")),
+            MAX_OUTPUT_TOKENS
           );
 
           totalTokensNeeded = mergerCost.tokensCharged;
@@ -1407,11 +1447,16 @@ class AiController {
 
             if (!modelRecord) return { tokensCharged: 0 };
 
-            // Web search might need more tokens for output
+            // A search answer gets no history, but the pages it reads are
+            // input, and each search has a fee
+            const searches = supportsWebSearch(AIModel.url, AIModel.model);
             const costDetails = await this.calculateTokenCost(
               modelRecord.id,
-              DEFAULT_INPUT_TOKENS,
-              DEFAULT_OUTPUT_TOKENS + 500
+              promptTokens(promptContent, processedFiles) +
+                (Object.keys(thinkingResults).length > 0 ? THINK_NOTE_TOKENS : 0) +
+                (searches ? SEARCH_RESULT_TOKENS : 0),
+              MAX_OUTPUT_TOKENS,
+              searches ? webSearchFeeUsd(AIModel.url) : 0
             );
 
             return costDetails;
@@ -1439,7 +1484,7 @@ class AiController {
                 chatId: chat.id,
                 content: promptContent,
                 role: "user",
-                inputTokens: DEFAULT_INPUT_TOKENS,
+                inputTokens: promptTokens(promptContent, processedFiles),
                 attachments:
                   processedFiles.length > 0
                     ? processedFiles.map((file) => ({
@@ -1496,7 +1541,7 @@ Make sure to include relevant sources. Address just the original query directly 
                 AIModel.model,
                 AIModel.apiKey,
                 AIModel.url,
-                conversationHistory,
+                historyFor(AIModel.name),
                 AIModel.name,
                 true, // Enable web search flag
                 processedFiles,
@@ -1532,7 +1577,13 @@ Make sure to include relevant sources. Address just the original query directly 
 
               if (modelRecord) {
                 await saveAnswer(async () => {
-                await this.chargeUsage(userIdInt, chat.id, modelRecord.id, usage);
+                await this.chargeUsage(
+                  userIdInt,
+                  chat.id,
+                  modelRecord.id,
+                  usage,
+                  searched ? webSearchFeeUsd(AIModel.url) : 0
+                );
 
                 await prisma.message.create({
                   data: {
@@ -1629,8 +1680,10 @@ Make sure to include relevant sources. Address just the original query directly 
 
             const costDetails = await this.calculateTokenCost(
               modelRecord.id,
-              DEFAULT_INPUT_TOKENS,
-              DEFAULT_OUTPUT_TOKENS
+              promptTokens(promptContent, processedFiles) +
+                historyTokens(historyFor(AIModel.name)) +
+                (thinkingResults[AIModel.name] ? THINK_NOTE_TOKENS : 0),
+              MAX_OUTPUT_TOKENS
             );
 
             return costDetails;
@@ -1645,10 +1698,13 @@ Make sure to include relevant sources. Address just the original query directly 
             const mergerModelRecord = await this.resolveMergerRecord();
 
             if (mergerModelRecord) {
+              // The merger reads every answer, each up to full length
               const mergerCost = await this.calculateTokenCost(
                 mergerModelRecord.id,
-                DEFAULT_INPUT_TOKENS * modelsToUse.length,
-                DEFAULT_OUTPUT_TOKENS
+                promptTokens(promptContent) +
+                  MERGE_PROMPT_TOKENS +
+                  MAX_OUTPUT_TOKENS * modelsToUse.length,
+                MAX_OUTPUT_TOKENS
               );
 
               totalTokensNeeded += mergerCost.tokensCharged;
@@ -1670,7 +1726,7 @@ Make sure to include relevant sources. Address just the original query directly 
                 chatId: chat.id,
                 content: promptContent,
                 role: "user",
-                inputTokens: DEFAULT_INPUT_TOKENS,
+                inputTokens: promptTokens(promptContent, processedFiles),
                 attachments:
                   processedFiles.length > 0
                     ? processedFiles.map((file) => ({
@@ -1782,7 +1838,7 @@ Address just the original query directly in your response - do not include the t
                 AIModel.model,
                 AIModel.apiKey,
                 AIModel.url,
-                conversationHistory,
+                historyFor(AIModel.name),
                 AIModel.name,
                 false, // isWebSearch
                 // textInput, // when user upload  pdf........

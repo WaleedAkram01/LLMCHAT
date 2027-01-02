@@ -5,6 +5,8 @@
 //   the browser's storage doesn't give unlimited messages.
 // - Only models an admin marked "guest allowed" (and enabled) can be used.
 // - Nothing is saved as a conversation; the browser keeps the guest's history.
+// - All guests together may send GUEST_TOTAL_DAILY_LIMIT messages a day, so
+//   many new browsers or addresses can't run up an unlimited bill.
 import crypto from "node:crypto";
 import jwt from "jsonwebtoken";
 import prisma from "../config/prisma.js";
@@ -12,11 +14,16 @@ import openAIService from "../services/openAIService.js";
 import logger from "../utils/logger.js";
 import { decryptSecret } from "../utils/secretBox.js";
 import aiController from "./aiController.js";
+import { GUEST_HISTORY_TOKENS, historyForModel } from "../services/usageLimits.js";
 
 export const GUEST_LIMIT_KEY = "guestDailyLimit";
 const DEFAULT_GUEST_DAILY_LIMIT = 10;
 const IP_LIMIT_FACTOR = 3;
 const MAX_MODELS_PER_MESSAGE = 2;
+const totalDailyLimit = () => {
+  const value = parseInt(process.env.GUEST_TOTAL_DAILY_LIMIT, 10);
+  return Number.isInteger(value) && value >= 0 ? value : 500;
+};
 const TOKEN_LIFETIME = "30d";
 
 // A separate secret, so a guest token can never pass as a user login token
@@ -93,6 +100,18 @@ export async function guestChat(req, res) {
   try {
     const limit = await getGuestDailyLimit();
     const { used, ipUsed } = await usageToday(guestId, req.ip);
+    const everyone = await prisma.guestUsage.aggregate({
+      where: { day: today() },
+      _sum: { count: true },
+    });
+    if ((everyone._sum.count || 0) >= totalDailyLimit()) {
+      return res.status(429).json({
+        status: false,
+        limitReached: true,
+        message: "Free guest messages are used up for today. Sign up to keep chatting.",
+        data: { remaining: 0, limit },
+      });
+    }
     if (used >= limit || ipUsed >= limit * IP_LIMIT_FACTOR) {
       return res.status(429).json({
         status: false,
@@ -117,7 +136,12 @@ export async function guestChat(req, res) {
       update: { count: { increment: 1 } },
     });
 
-    const conversationHistory = history.map((m) => ({ role: m.role, content: m.content }));
+    // Only the newest part of a long guest chat is sent to the models
+    const conversationHistory = historyForModel(
+      history.map((m) => ({ role: m.role, content: m.content })),
+      null,
+      GUEST_HISTORY_TOKENS
+    );
     const results = await Promise.all(
       chosen.map(async (model) => {
         const usage = {};

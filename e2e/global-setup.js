@@ -17,6 +17,7 @@ import {
 } from "./infra/config.js";
 import { seed } from "./infra/seed.js";
 import { startMockLLM } from "./infra/mockLLM.js";
+import { startMockStripe } from "./infra/mockStripe.js";
 
 const log = (msg) => console.log(`[e2e] ${msg}`);
 
@@ -120,6 +121,9 @@ export default async function globalSetup() {
   log("starting mock LLM");
   const mock = await startMockLLM(PORTS.mockLLM);
 
+  log("starting mock Stripe");
+  const mockStripe = await startMockStripe(PORTS.mockStripe);
+
   log("starting backend");
   const backend = startProcess("backend", "node", ["server.js"], {
     cwd: BACKEND_DIR,
@@ -148,6 +152,7 @@ export default async function globalSetup() {
     if (frontend) killTree(frontend);
     killTree(backend);
     mock.server.close();
+    mockStripe.server.close();
     await pg.stop().catch(() => {});
     killStalePostgres();
   };

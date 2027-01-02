@@ -1,4 +1,4 @@
-import openAIService from "../services/openAIService.js";
+import { getPlanAccess } from "../services/planAccess.js";
 // Shared client: retries when a sleeping Neon database wakes up
 import prisma from "../config/prisma.js";
 import logger from "../utils/logger.js";
@@ -100,84 +100,6 @@ class CreditsController {
   }
   // above are only to get the user's token info.
 
-  // async getUserAvailableTokens(req, res) {
-  //   try {
-  //     const userId = req.params.userId || req.user?.id;
-
-  //     if (!userId) {
-  //       return res.status(400).json({
-  //         status: false,
-  //         message: "User ID is required",
-  //         data: null,
-  //       });
-  //     }
-
-  //     // Convert userId to integer since our database expects an integer
-  //     const userIdInt = parseInt(userId, 10);
-
-  //     if (isNaN(userIdInt)) {
-  //       return res.status(400).json({
-  //         status: false,
-  //         message: "Invalid user ID format",
-  //         data: null,
-  //       });
-  //     }
-
-  //     // Get the user's current token balance
-  //     const user = await prisma.user.findUnique({
-  //       where: { id: userIdInt },
-  //       select: { tokensEarned: true, totalTokens: true },
-  //     });
-
-  //     if (!user) {
-  //       return res.status(404).json({
-  //         status: false,
-  //         message: "User not found",
-  //         data: null,
-  //       });
-  //     }
-
-  //     // Find active subscriptions that haven't expired
-  //     const activeSubscriptions = await prisma.userSubscription.findMany({
-  //       where: {
-  //         userId: userIdInt,
-  //         active: true,
-  //         OR: [{ expiresAt: { gt: new Date() } }, { expiresAt: null }],
-  //       },
-  //       include: {
-  //         subscription: true,
-  //       },
-  //       orderBy: {
-  //         expiresAt: "asc", // Get the earliest expiring subscription first
-  //       },
-  //     });
-
-  //     // Get the earliest expiration date from active subscriptions
-  //     const earliestExpirationDate =
-  //       activeSubscriptions.length > 0 && activeSubscriptions[0].expiresAt
-  //         ? activeSubscriptions[0].expiresAt
-  //         : null;
-
-  //     return res.status(200).json({
-  //       status: true,
-  //       message: "User tokens retrieved successfully",
-  //       data: {
-  //         tokensEarned: user.tokensEarned,
-  //         totalTokens: user.totalTokens,
-  //         expiresAt: earliestExpirationDate,
-  //         hasActiveSubscription: activeSubscriptions.length > 0,
-  //       },
-  //     });
-  //   } catch (error) {
-  //     logger.error("Error retrieving user tokens:", error);
-  //     return res.status(500).json({
-  //       status: false,
-  //       message: "Failed to retrieve user tokens: " + error.message,
-  //       data: null,
-  //     });
-  //   }
-  // }
-
   async getUserAvailableTokens(req, res) {
     try {
       const userId = req.params.userId || req.user?.id;
@@ -202,7 +124,7 @@ class CreditsController {
 
       const user = await prisma.user.findFirst({
         where: { id: userIdInt },
-        select: { tokensEarned: true, totalTokens: true },
+        select: { id: true },
       });
 
       if (!user) {
@@ -213,43 +135,28 @@ class CreditsController {
         });
       }
 
-      const activeSubscriptions = await prisma.userSubscription.findMany({
-        where: {
-          userId: userIdInt,
-          active: true,
-          OR: [{ expiresAt: { gt: new Date() } }, { expiresAt: null }],
-        },
-        include: {
-          subscription: true,
-        },
-        orderBy: {
-          expiresAt: "asc",
-        },
+      // Same rule as the chat endpoint. May renew the plan, so the balance is
+      // read after it.
+      const { userSubscription } = await getPlanAccess(prisma, userIdInt);
+      const balance = await prisma.user.findUnique({
+        where: { id: userIdInt },
+        select: { tokensEarned: true, totalTokens: true },
       });
 
-      const nonTrialSubscriptions = activeSubscriptions.filter(
-        (sub) => !sub.subscription.isTrialPlan
-      );
-
-      const subscriptionsToConsider =
-        nonTrialSubscriptions.length > 0
-          ? nonTrialSubscriptions
-          : activeSubscriptions;
-
-      const earliestExpirationDate =
-        subscriptionsToConsider.length > 0 &&
-        subscriptionsToConsider[0].expiresAt
-          ? subscriptionsToConsider[0].expiresAt
-          : null;
+      // While a renewal payment is retried the period is over, but the plan
+      // still works until expiresAt
+      const periodEnd = userSubscription?.currentPeriodEnd;
+      const endsAt =
+        periodEnd && periodEnd > new Date() ? periodEnd : userSubscription?.expiresAt ?? null;
 
       return res.status(200).json({
         status: true,
         message: "User tokens retrieved successfully",
         data: {
-          tokensEarned: user.tokensEarned,
-          totalTokens: user.totalTokens,
-          expiresAt: earliestExpirationDate,
-          hasActiveSubscription: activeSubscriptions.length > 0,
+          tokensEarned: balance.tokensEarned,
+          totalTokens: balance.totalTokens,
+          expiresAt: endsAt,
+          hasActiveSubscription: !!userSubscription,
         },
       });
     } catch (error) {
